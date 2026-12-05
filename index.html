@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-05.10">
+    <meta name="rphub-build" content="2026-12-05.12">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -884,9 +884,10 @@
                             leave-active-class="transition duration-150 ease-in"
                             leave-from-class="opacity-100 translate-y-0 scale-100"
                             leave-to-class="opacity-0 translate-y-2 scale-95">
-                            <div v-if="showChatModelSelector" class="chat-quick-backdrop fixed inset-0 z-40"
+                            <div v-if="showChatModelSelector" class="chat-quick-layer">
+                            <div class="chat-quick-backdrop fixed inset-0 z-40"
                                 @click="showChatModelSelector = false" aria-hidden="true"></div>
-                            <div v-if="showChatModelSelector"
+                            <div
                                 class="chat-quick-shell absolute bottom-[calc(100%+0.75rem)] right-0 z-50 pointer-events-auto w-[min(23rem,calc(100vw-3rem))] max-h-[calc(100dvh-11rem)] transform-gpu origin-bottom-right flex flex-col rounded-2xl overflow-hidden">
                                 <!-- 抬头：flex-none 确保不被压缩，吸顶样式在这里无效但结构清晰 -->
                                 <div @click.stop class="chat-quick-panel__head flex flex-none items-start justify-between gap-2 px-3 pt-3 pb-2">
@@ -895,6 +896,30 @@
                                         <p class="text-[11px] text-gray-400 truncate" :title="roleSlotHeadline">{{ roleSlotHeadline }}</p>
                                         <button v-if="auditErrorCount" type="button" @click="selectRoleSlotTab('panel')"
                                             class="mt-0.5 inline-flex items-center gap-1 rounded-full bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-500 transition-colors hover:bg-red-100"
+
+                                            :title="'有 ' + auditErrorCount + ' 个会让它不动的配置问题，点开看'">
+                                            <span class="h-1 w-1 rounded-full bg-red-500"></span>{{ auditErrorCount }} 个配置问题
+                                        </button>
+                                    </div>
+                                    <button type="button" @click="showChatModelSelector = false" aria-label="关闭快捷面板"
+                                        class="w-8 h-8 flex-none flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"></path>
+                                        </svg>
+                                    </button>
+                                </div>
+                                <!-- 内容区：flex-1 吃掉剩余高度，独立滚动 -->
+                                <div id="chat-quick-panel" @click.stop @keydown.esc.stop="showChatModelSelector = false"
+                                    role="dialog" aria-label="快捷面板"
+                                    class="chat-quick-panel flex-1 min-h-0 px-3 pb-3 flex flex-col gap-2.5 max-w-full overflow-x-hidden overflow-y-auto overscroll-contain custom-scrollbar">
+                                    <!-- 分页：同样吸顶 -->
+                                    <div class="flex flex-none items-center gap-1 rounded-xl bg-gray-100/70 p-1">
+                                        <button v-for="tab in roleSlotTabs" :key="tab.id" type="button"
+                                            @click="selectRoleSlotTab(tab.id)"
+                                            :class="['flex-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors', settings.roleSlotsPanelTab === tab.id ? 'bg-white text-primary-600 shadow-sm' : 'text-gray-500 hover:text-gray-700']"
+                                            :title="tab.hint">{{ tab.name }}</button>
+                                    </div>
+
                         <section v-if="settings.roleSlotsPanelTab === 'quick'" class="space-y-3">
                             <div class="rounded-xl border border-gray-200/80 bg-white/70 p-2.5">
                                 <div class="mb-1.5 flex items-center justify-between gap-2">
@@ -936,29 +961,6 @@
                                 </div>
                             </div>
                         </section>
-                                            :title="'有 ' + auditErrorCount + ' 个会让它不动的配置问题，点开看'">
-                                            <span class="h-1 w-1 rounded-full bg-red-500"></span>{{ auditErrorCount }} 个配置问题
-                                        </button>
-                                    </div>
-                                    <button type="button" @click="showChatModelSelector = false" aria-label="关闭快捷面板"
-                                        class="w-8 h-8 flex-none flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                                            <path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"></path>
-                                        </svg>
-                                    </button>
-                                </div>
-                                <!-- 内容区：flex-1 吃掉剩余高度，独立滚动 -->
-                                <div id="chat-quick-panel" @click.stop @keydown.esc.stop="showChatModelSelector = false"
-                                    role="dialog" aria-label="快捷面板"
-                                    class="chat-quick-panel flex-1 min-h-0 px-3 pb-3 flex flex-col gap-2.5 max-w-full overflow-x-hidden overflow-y-auto overscroll-contain custom-scrollbar">
-                                    <!-- 分页：同样吸顶 -->
-                                    <div class="flex flex-none items-center gap-1 rounded-xl bg-gray-100/70 p-1">
-                                        <button v-for="tab in roleSlotTabs" :key="tab.id" type="button"
-                                            @click="selectRoleSlotTab(tab.id)"
-                                            :class="['flex-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors', settings.roleSlotsPanelTab === tab.id ? 'bg-white text-primary-600 shadow-sm' : 'text-gray-500 hover:text-gray-700']"
-                                            :title="tab.hint">{{ tab.name }}</button>
-                                    </div>
-
                                     <section v-if="settings.roleSlotsPanelTab === 'background'" class="background-config space-y-3">
                                         <h4 class="text-sm font-semibold">背景推演 · 独立模型线路</h4>
                                         <p class="text-xs text-gray-500">正常聊天仍使用原来的线路。这个模型专门推演其他国家、势力和 NPC 的行动，结果保存在当前角色分支，并加入本轮聊天上下文。</p>
@@ -979,13 +981,12 @@
                                     </section>
 
                                     <!-- 主模型：存几个、启用一个。之前只能选一个，想换只能覆盖 -->
-                                    <div v-if="['presets', 'tools', 'usage', 'square', 'settings'].some(id => settings.roleSlotsPanelTab === id) || window.RPHubRoleSlots?.TABS?.some?.(t => t.id === settings.roleSlotsPanelTab)" class="rounded-xl bg-primary-50/50 px-2.5 py-2">
+                                    <div v-if="!['quick', 'panel', 'background'].includes(settings.roleSlotsPanelTab)" class="rounded-xl bg-primary-50/50 px-2.5 py-2">
                                         <div class="mb-1.5 flex items-center justify-between gap-2">
                                             <span class="flex-none text-[10px] font-bold text-primary-700">主模型</span>
                                             <span class="min-w-0 flex-1 truncate text-right font-mono text-[10px] text-primary-600"
                                                 :title="chatActiveSlotSummary">{{ chatActiveSlotSummary }}</span>
                                         </div>
-                            </div>
                                         <div class="flex flex-col gap-1">
                                             <div v-for="slot in chatConfiguredSlots" :key="slot.mode"
                                                 class="group flex items-center gap-1.5 rounded-lg border px-2 py-1 transition-colors"
@@ -1018,7 +1019,7 @@
                                     </div>
 
                                     <!-- 出字 / 辅助 两页共用一套槽位渲染 -->
-                                    <div v-if="['presets', 'tools', 'usage', 'square', 'settings'].some(id => settings.roleSlotsPanelTab === id) || window.RPHubRoleSlots?.TABS?.some?.(t => t.id === settings.roleSlotsPanelTab)" class="flex flex-col gap-1.5">
+                                    <div v-if="!['quick', 'panel', 'background'].includes(settings.roleSlotsPanelTab)" class="flex flex-col gap-1.5">
                                         <!-- 批量操作：不想逐个点就用这两个 -->
                                         <div class="flex items-center gap-1.5 rounded-xl bg-primary-50/60 px-2 py-1.5">
                                             <span class="flex-none text-[10px] font-semibold text-primary-700">一键</span>
@@ -1155,6 +1156,7 @@
                                         </button>
                                     </div>
                                 </div>
+                            </div>
                             </div>
                         </transition>
                         <!-- 即时调控：场景备忘 / 导演纸条 / 叙事颗粒度。改完立刻生效，不用跳设置页。 -->
