@@ -1,0 +1,164 @@
+/* RP Hub visual refresh: quieter surfaces, clearer hierarchy, restrained green/indigo accents. */
+:root {
+    --primary-50: 238 247 244;
+    --primary-100: 220 239 233;
+    --primary-200: 190 222 212;
+    --primary-300: 148 199 183;
+    --primary-400: 104 174 153;
+    --primary-500: 67 146 126;
+    --primary-600: 45 121 103;
+    --primary-700: 37 99 86;
+    --primary-800: 32 78 70;
+    --primary-900: 28 61 57;
+
+    --c-canvas: #f3f6f4;
+    --c-border: #dfe8e3;
+    --c-border-soft: #e8efeb;
+    --glass-bg: rgb(255 255 255 / 0.84);
+    --glass-bg-strong: rgb(255 255 255 / 0.95);
+    --glass-edge: rgb(255 255 255 / 0.9);
+    --shadow-1: 0 1px 2px rgb(23 54 45 / 0.045), 0 4px 12px -4px rgb(23 54 45 / 0.08);
+    --shadow-2: 0 3px 8px -3px rgb(23 54 45 / 0.08), 0 18px 36px -18px rgb(23 54 45 / 0.2);
+    --shadow-3: 0 8px 24px -12px rgb(23 54 45 / 0.2), 0 30px 64px -28px rgb(23 54 45 / 0.28);
+}
+
+:root[data-app-theme="dark"] {
+    --primary-50: 31 48 46;
+    --primary-100: 37 61 57;
+    --primary-200: 48 80 72;
+    --primary-300: 62 105 91;
+    --primary-400: 80 132 111;
+    --primary-500: 103 158 132;
+    --primary-600: 126 180 151;
+    --primary-700: 151 199 171;
+    --primary-800: 181 216 195;
+    --primary-900: 211 232 219;
+
+    --c-canvas: #171c1b;
+    --c-border: #35413d;
+    --c-border-soft: #2b3531;
+    --glass-bg: rgb(30 38 35 / 0.9);
+    --glass-bg-strong: rgb(34 43 39 / 0.97);
+    --glass-edge: rgb(227 241 233 / 0.12);
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.24), 0 4px 12px -4px rgb(0 0 0 / 0.28);
+    --shadow-2: 0 3px 8px -3px rgb(0 0 0 / 0.28), 0 18px 36px -18px rgb(0 0 0 / 0.45);
+    --shadow-3: 0 8px 24px -12px rgb(0 0 0 / 0.38), 0 30px 64px -28px rgb(0 0 0 / 0.58);
+}
+
+/* Main reading surface */
+.chat-view-root { background: var(--c-canvas); }
+.chat-view-root > .flex-1.overflow-y-auto {
+    scroll-padding-top: 4.5rem;
+    scrollbar-gutter: stable;
+}
+.chat-ambient {
+    background:
+        radial-gradient(ellipse at 18% 0%, rgb(var(--primary-200) / 0.2), transparent 48%),
+        radial-gradient(ellipse at 88% 96%, rgb(225 197 143 / 0.12), transparent 44%),
+        var(--c-canvas);
+}
+
+.chat-header-scrim {
+    height: 5.75rem;
+    background: linear-gradient(to bottom, rgb(16 34 29 / 0.72), rgb(16 34 29 / 0.38) 46%, transparent);
+}
+.chat-header-button {
+    width: 2.25rem;
+    height: 2.25rem;
+    margin-inline: 0.125rem;
+    border: 1px solid rgb(255 255 255 / 0.16);
+    background: rgb(255 255 255 / 0.08);
+}
+.chat-header-button:hover { background: rgb(255 255 255 / 0.17); }
+.chat-header-button svg { width: 1.1rem; height: 1.1rem; }
+
+/* A little more editorial breathing room for dialogue, without turning each message into a card. */
+.msg-bubble-glass {
+    border-radius: 18px;
+    background-color: rgb(var(--bubble-rgb) / 0.94);
+    box-shadow: var(--shadow-1);
+}
+.msg-bubble--self {
+    --bubble-rgb: 229 241 236;
+    border-color: rgb(var(--primary-300) / 0.62);
+}
+:root[data-app-theme="dark"] .msg-bubble--self { --bubble-rgb: 39 59 51; }
+.standard-message-shell .msg-bubble-glass:not(.msg-bubble--self) { border-top-left-radius: 7px; }
+.standard-message-shell .msg-bubble--self { border-top-right-radius: 7px; }
+.msg-name-tag {
+    padding: 0.16rem 0.5rem;
+    border-color: var(--c-border);
+    border-radius: 6px;
+    background: var(--glass-bg-strong);
+    box-shadow: none;
+    font-size: 10px;
+}
+.msg-avatar { box-shadow: 0 0 0 2px var(--c-canvas), var(--shadow-1); }
+
+/* Composer reads as a stable control surface, with a clearer focus state. */
+.input-island {
+    border-color: var(--c-border);
+    border-radius: 20px;
+    background: var(--glass-bg-strong);
+    box-shadow: var(--shadow-2), 0 0 0 1px rgb(var(--primary-500) / 0.035);
+}
+.input-island:focus-within {
+    border-color: rgb(var(--primary-500) / 0.52);
+    box-shadow: var(--shadow-2), 0 0 0 3px rgb(var(--primary-500) / 0.13);
+}
+.island-send { border-radius: 11px; background: rgb(var(--primary-600)); }
+.island-send:hover:not(:disabled) { background: rgb(var(--primary-700)); }
+
+/* Navigation: sharper separators and a legible selected state. */
+.app-navigation-panel {
+    border-color: var(--c-border);
+    border-radius: 18px;
+    box-shadow: var(--shadow-3);
+}
+.app-navigation-section + .app-navigation-section {
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--c-border-soft);
+}
+.app-navigation-section h3 {
+    color: var(--c-text-4);
+    font-size: 10px;
+}
+.app-navigation-item {
+    min-height: 50px;
+    border-radius: 10px;
+    background: rgb(var(--gray-500) / 0.045);
+}
+.app-navigation-item.is-current {
+    border-color: rgb(var(--primary-500) / 0.28);
+    background: rgb(var(--primary-500) / 0.11);
+}
+
+/* Repeated page shells use flatter borders and consistent radii. */
+.settings-card,
+.management-card,
+.settings-panel,
+.character-card {
+    border-color: var(--c-border);
+    box-shadow: var(--shadow-1);
+}
+.settings-page-header { border-color: var(--c-border-soft); }
+:focus-visible { outline-color: rgb(var(--primary-500)); }
+
+@media (max-width: 768px) {
+    .chat-ambient {
+        background:
+            radial-gradient(ellipse at 18% 0%, rgb(var(--primary-200) / 0.14), transparent 48%),
+            var(--c-canvas);
+    }
+    .msg-bubble-glass { background-color: rgb(var(--bubble-rgb) / 0.98); }
+    .input-island { background: var(--c-surface) !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        scroll-behavior: auto !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+    }
+}

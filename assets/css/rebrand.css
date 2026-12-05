@@ -1,0 +1,289 @@
+/* ─────────────────────────────────────────────────────────────
+   毛玻璃层（2026-12）
+   目标：保留原版 RP-Hub 的配色、圆角与版式，只把「面」统一成毛玻璃。
+   不覆盖任何颜色变量、不缩小圆角——旧版是什么色、多圆，这里就是什么。
+
+   做法：
+   1) 所有实体面板换成半透明 + backdrop-filter，让背景透上来。
+   2) 描边用 1px 半透明白（暗色下是半透明黑），代替实心灰边。
+   3) 阴影只给浮层，用来和背后的内容分层。
+   4) 顺带修手机端触控：滑块、拖拽手柄、开关行都放大到能点中。
+   ───────────────────────────────────────────────────────────── */
+
+/* ── 玻璃配方 ── */
+:root {
+    --frost-blur: blur(20px) saturate(1.6);
+    --frost-blur-strong: blur(28px) saturate(1.8);
+    --frost-fill: rgba(255, 255, 255, 0.58);
+    --frost-fill-strong: rgba(255, 255, 255, 0.78);
+    --frost-fill-soft: rgba(255, 255, 255, 0.4);
+    --frost-line: rgba(255, 255, 255, 0.62);
+    --frost-line-soft: rgba(255, 255, 255, 0.4);
+    --frost-inner: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --frost-shadow: 0 2px 6px rgba(22, 22, 44, 0.05), 0 18px 44px -18px rgba(22, 22, 44, 0.28);
+    --frost-shadow-lg: 0 6px 16px rgba(22, 22, 44, 0.08), 0 36px 72px -24px rgba(22, 22, 44, 0.34);
+}
+
+:root[data-theme='dark'],
+html.dark {
+    --frost-fill: rgba(38, 38, 46, 0.62);
+    --frost-fill-strong: rgba(38, 38, 46, 0.82);
+    --frost-fill-soft: rgba(38, 38, 46, 0.44);
+    --frost-line: rgba(255, 255, 255, 0.14);
+    --frost-line-soft: rgba(255, 255, 255, 0.08);
+    --frost-inner: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    --frost-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 18px 44px -18px rgba(0, 0, 0, 0.6);
+    --frost-shadow-lg: 0 6px 16px rgba(0, 0, 0, 0.36), 0 36px 72px -24px rgba(0, 0, 0, 0.7);
+}
+
+/* ── 导航面板 ── */
+.app-navigation-panel {
+    background: var(--frost-fill-strong);
+    -webkit-backdrop-filter: var(--frost-blur-strong);
+    backdrop-filter: var(--frost-blur-strong);
+    border: 1px solid var(--frost-line);
+    box-shadow: var(--frost-inner), var(--frost-shadow-lg);
+}
+
+/* ── 设置卡片与所有管理页容器 ── */
+.settings-card,
+.management-view .settings-card,
+.memory-item,
+.character-card,
+.sortable-list-item {
+    background: var(--frost-fill) !important;
+    -webkit-backdrop-filter: var(--frost-blur);
+    backdrop-filter: var(--frost-blur);
+    border: 1px solid var(--frost-line-soft) !important;
+    box-shadow: var(--frost-inner), var(--frost-shadow) !important;
+}
+
+/* ── 快捷面板 / 浮层 ── */
+.chat-quick-panel,
+.app-navigation-panel,
+.app-modal-panel {
+    -webkit-backdrop-filter: var(--frost-blur-strong);
+    backdrop-filter: var(--frost-blur-strong);
+}
+
+.chat-quick-panel {
+    background: var(--frost-fill-strong);
+    border: 1px solid var(--frost-line);
+    box-shadow: var(--frost-inner), var(--frost-shadow-lg);
+}
+
+/* 弹窗遮罩：加深毛玻璃，让背后的内容变成色块 */
+.app-modal-overlay {
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    backdrop-filter: blur(14px) saturate(140%);
+}
+.app-modal-panel {
+    background: var(--frost-fill-strong) !important;
+    -webkit-backdrop-filter: var(--frost-blur-strong);
+    backdrop-filter: var(--frost-blur-strong);
+    border: 1px solid var(--frost-line);
+    box-shadow: var(--frost-inner), var(--frost-shadow-lg);
+}
+
+/* ── 输入区：本来就是玻璃，这里把透明度和模糊统一到同一套刻度 ── */
+.input-island {
+    background:
+        linear-gradient(160deg, var(--glass-sheen), transparent 45%),
+        var(--frost-fill-strong);
+    border-color: var(--frost-line);
+    box-shadow: var(--frost-inner), var(--frost-shadow-lg);
+}
+.island-toolbar { gap: 0.25rem; }
+
+.island-button {
+    background: var(--frost-fill-soft);
+    border: 1px solid transparent;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.island-button:hover { background: var(--frost-fill-strong); }
+.island-button.is-active {
+    background: rgb(var(--primary-500) / 0.16);
+    border-color: rgb(var(--primary-500) / 0.32);
+    color: var(--c-accent-text);
+}
+
+/* ── 控件：半透明玻璃，边框不再用实心灰 ── */
+.settings-control,
+.settings-action,
+.settings-create-button,
+.secret-input,
+input[type='text'],
+input[type='number'],
+input[type='search'],
+select,
+textarea {
+    background: var(--frost-fill-soft);
+    border-color: var(--frost-line-soft);
+}
+.settings-control:focus,
+.settings-control:focus-visible,
+input:focus,
+select:focus,
+textarea:focus {
+    background: var(--frost-fill-strong);
+    border-color: rgb(var(--primary-500) / 0.55);
+    box-shadow: 0 0 0 3px rgb(var(--primary-500) / 0.14);
+}
+
+/* ── 消息：只给用户自己的气泡加玻璃，AI 正文保持可读的实底 ── */
+.standard-message-row .message-content-wrapper {
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+}
+
+/* ── 状态徽标保留胶囊形，只换成玻璃底 ── */
+.meta-badge {
+    background: var(--frost-fill-soft);
+    border-color: var(--frost-line-soft);
+}
+
+/* ═════════════════════════════════════════════════════════════
+   手机端触控适配
+   旧版滑块拇指只有 15px、拖拽手柄 32×36，手指根本点不中。
+   这里把可点区域放大到 44px 起，视觉粗细基本不变。
+   ═════════════════════════════════════════════════════════════ */
+
+/* 滑块：轨道细，但输入框本体撑到 44px 高，拇指 26px */
+.compact-range {
+    height: 44px;
+    margin: 0;
+    background: transparent;
+}
+.compact-range::-webkit-slider-runnable-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgb(var(--primary-500) / 0.22);
+}
+.compact-range::-webkit-slider-thumb {
+    width: 26px;
+    height: 26px;
+    margin-top: -10px;
+    border: 3px solid #fff;
+    box-shadow: 0 2px 8px rgb(var(--primary-700) / 0.4);
+}
+.compact-range::-moz-range-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgb(var(--primary-500) / 0.22);
+}
+.compact-range::-moz-range-thumb {
+    width: 24px;
+    height: 24px;
+    border: 3px solid #fff;
+}
+
+/* 拖拽排序手柄：44×44，命中区外扩但不变形 */
+.sortable-list-handle {
+    flex: 0 0 44px;
+    height: 44px;
+    margin: -8px 6px -8px -8px;
+    border-radius: var(--r-md);
+}
+.sortable-list-handle svg { width: 22px; height: 22px; }
+
+/* 行内小按钮：统一至少 40px 高，避免误触 */
+.item-action-button,
+.settings-action,
+.settings-create-button {
+    min-height: 40px;
+}
+.item-action-button {
+    min-width: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* 开关行：整行可点，高度足够 */
+.settings-toggle-row,
+label.settings-toggle-row {
+    min-height: 48px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+}
+
+/* 世界书/预设/正则列表项：右侧操作区不再挤成一排小点 */
+.sortable-item-actions {
+    gap: 6px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+
+/* 快捷面板：内部控件不要被裁掉，允许整块滚动 */
+.chat-quick-panel {
+    overscroll-behavior: contain;
+}
+.chat-quick-panel .compact-range {
+    min-width: 0;
+}
+
+/* 窄屏：设置页两列改一列，避免控件被压扁点不到 */
+@media (max-width: 640px) {
+    /* 只针对原本声明成两列的设置网格；Tailwind 的 md: 前缀在 <768px 本就不生效，
+       这里显式兜一层，防止自定义两列布局在窄屏被压成点不中的窄条。 */
+    .settings-view [class*='md:grid-cols-2'],
+    .settings-card [class*='md:grid-cols-2'],
+    .settings-view [class*='grid-cols-2'] {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+    .settings-label {
+        font-size: 12px;
+        line-height: 1.4;
+    }
+    /* 工具条横向可滚，不换行挤压 */
+    .island-toolbar {
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .island-toolbar::-webkit-scrollbar { display: none; }
+    .island-button {
+        flex: 0 0 auto;
+        min-width: 40px;
+        min-height: 40px;
+    }
+}
+
+/* ═════════════════════════════════════════════════════════════
+   快捷面板：外壳不滚动，只有内容区滚动，关闭按钮固定在顶上。
+   之前用 sticky 让它吸顶是错的——面板自身就是滚动容器，
+   sticky 在那种结构下会被内容顶走，手机上就「关不掉」。
+   现在抬头是滚动区的兄弟节点，永远可见。
+   ═════════════════════════════════════════════════════════════ */
+.chat-quick-shell {
+    background: var(--frost-fill-strong);
+    -webkit-backdrop-filter: var(--frost-blur-strong);
+    backdrop-filter: var(--frost-blur-strong);
+    border: 1px solid var(--frost-line);
+    box-shadow: var(--frost-inner), var(--frost-shadow-lg);
+}
+
+.chat-quick-panel__head {
+    background: transparent;
+    border-bottom: 1px solid var(--frost-line-soft);
+}
+
+/* 内容区独立滚动，滚动条只出现在这里 */
+.chat-quick-panel {
+    background: transparent;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+/* 遮罩：点一下面板外任意位置就关 */
+.chat-quick-backdrop {
+    background: rgba(18, 18, 26, 0.24);
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
+}
+
+/* 手机上面板铺满可用宽度，避免右侧被切 */
+@media (max-width: 640px) {
+    #chat-quick-panel {
+        width: 100%;
+    }
+}
