@@ -11093,6 +11093,8 @@ const app = createApp({
 
             _isApplyingCharacterScopedData = true;
             currentCharacterIndex.value = index;
+            // 换卡等于换人：副驾上一张卡的待确认方案与对话不能带过来
+            if (previousCharacterIndex !== index) copilot.reset();
             storyBranches.value = branchState.branches;
             activeStoryBranchId.value = branchState.activeBranchId;
             selectedStoryBranchId.value = branchState.activeBranchId;
@@ -12414,6 +12416,7 @@ const app = createApp({
             spotImageState, spotImage, openSpotImageForMessage, runSpotImage, applySpotImageToMessage,
             applyCharacterScopedResources, // 切角色后同步世界书/正则
             copilotState, copilot,
+            resetCopilot: () => copilot.reset(),
             openCopilot: () => copilot.open(),
             closeCopilot: () => copilot.close(),
             clearCopilot: () => copilot.clear(),

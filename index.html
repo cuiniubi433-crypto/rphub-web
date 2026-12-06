@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-06.3">
+    <meta name="rphub-build" content="2026-12-06.4">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -1196,8 +1196,10 @@
                                         · 这个面板太挡视线，换到消息顶部
                                     </div>
                                     <div v-for="msg in copilotState.messages" :key="msg.id"
-                                        :class="['rounded-xl px-2.5 py-2 text-[11px] leading-relaxed whitespace-pre-wrap break-words',
-                                            msg.role === 'user' ? 'bg-primary-50 text-primary-800 self-end max-w-[85%]' : 'bg-gray-50 text-gray-700',
+                                        :class="['rounded-xl px-2.5 py-2 leading-relaxed whitespace-pre-wrap break-words',
+                                            msg.quiet ? 'text-[10px] text-gray-400 bg-transparent px-1 py-0.5' : 'text-[11px]',
+                                            !msg.quiet && msg.role === 'user' ? 'bg-primary-50 text-primary-800 self-end max-w-[85%]' : '',
+                                            !msg.quiet && msg.role !== 'user' ? 'bg-gray-50 text-gray-700' : '',
                                             msg.error ? 'bg-amber-50 text-amber-800' : '']">
                                         {{ msg.content }}
                                     </div>
@@ -1217,7 +1219,7 @@
                                 </div>
                                 <div class="flex-none px-3 pb-3 pt-1.5 flex items-end gap-1.5">
                                     <textarea v-model="copilotState.input" rows="1"
-                                        @keydown.enter.prevent="!$event.shiftKey && sendCopilot()"
+                                        @keydown.enter.exact.prevent="sendCopilot()"
                                         :disabled="copilotState.busy"
                                         class="settings-control flex-1 resize-none text-xs leading-relaxed"
                                         placeholder="说要改什么…（Enter 发送，Shift+Enter 换行）"></textarea>

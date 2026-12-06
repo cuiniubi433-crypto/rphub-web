@@ -577,88 +577,155 @@
             return true;
         };
 
-        // 单轮：把用户输入 + 工程目录交给模型，处理工具调用，最多几轮
+        // agent 循环：模型可以连续「读 → 看结果 → 再决定」多轮，
+        // 只读结果必须回传给模型，否则它读完卡就断了，只能瞎改或改不动。
+        const MAX_TOOL_ROUNDS = 4;
         const send = async (text) => {
             const input = String(text ?? state.input ?? '').trim();
             if (!input) return { ok: false, error: '请先说要改什么' };
             if (state.busy) return { ok: false, error: '副驾还在处理上一条' };
             const card = getCard();
             if (!card) { showToast('先选一个角色卡', 'warning'); return { ok: false, error: '没有卡片' }; }
+            if (typeof requestChat !== 'function') {
+                showToast('副驾需要可用的对话接口', 'error');
+                return { ok: false, error: '缺少对话接口' };
+            }
 
             state.input = '';
             state.busy = true;
             state.error = '';
+            state.pending = null;
             state.step = '正在读工程…';
             pushMessage('user', input);
 
             try {
                 const inventory = buildInventory(card);
-                // 会话上下文：系统提示 + 历史 + 本轮
-                const history = state.messages.slice(-12).map((m) => ({ role: m.role, content: m.content }));
+                // 最近对话作为上下文（跳过工具回显，避免把整段 JSON 再喂回去）
+                const recent = state.messages
+                    .filter((m) => !m.tool && !m.error)
+                    .slice(-8)
+                    .map((m) => ({ role: m.role, content: m.content }));
                 const messages = [
                     {
                         role: 'system',
                         content: [
                             '你是 RP Hub 的工程副驾，帮用户在聊天过程中直接修卡片。',
-                            '工作方式：先用 card_list / card_read / card_search 看清现状，再决定改什么；没看到内容不要凭猜测修改。',
-                            '只读工具可以随意用；写入工具会生成一份待用户确认的方案，用户点确认才会真正写进卡片。',
-                            '改世界书、正则、UI 模板这种列表时，用对应的专门工具，不要整段覆盖数组。',
-                            '用户说 UI 点不动、面板不显示、某个按钮没反应时，通常是 UI 模板的 htmlTemplate 或变量状态有问题，先读出来再改。',
+                            '工作方式：先用 card_list / card_read / card_search 看清现状，拿到结果后再决定改什么；没看到内容不要凭猜测修改。',
+                            '你可以在一次回复里连续调用多个只读工具；读够了下结论。',
+                            '写入工具会生成待用户确认的方案，用户点「应用修改」才真正写进卡片。一次最多提一个写入方案。',
+                            '改世界书、正则、UI 模板这类列表时用对应的专门工具，不要整段覆盖数组。',
+                            '用户说 UI 点不动、面板不显示、按钮没反应时，通常是 UI 模板的 htmlTemplate 或变量状态有问题，先读出来再改。',
                             '回答用中文，简洁。动手前一句话说清你要改哪里。'
                         ].join('\n')
                     },
+                    ...recent.slice(0, -1),
                     {
                         role: 'user',
                         content: '当前工程目录：' + JSON.stringify(inventory) + '\n\n用户的请求：' + input
                     }
                 ];
-                // 带上最近对话，保留上下文
-                if (history.length > 1) {
-                    messages.splice(1, 0, ...history.slice(0, -1));
-                }
 
-                state.step = '正在思考…';
-                if (typeof requestChat !== 'function') {
-                    throw new Error('副驾需要可用的对话接口');
-                }
-                const reply = await requestChat({
-                    messages,
-                    tools: buildToolDefinitions(),
-                    apiConfig: getApiConfig()
-                });
+                // ── agent 循环 ──
+                const toolErrors = [];
+                for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+                    if (round === 0) state.step = '正在思考…';
+                    else state.step = '正在整理结果…（第 ' + (round + 1) + ' 轮）';
 
-                const toolCalls = Array.isArray(reply?.tool_calls) ? reply.tool_calls : [];
-                const content = String(reply?.content || '').trim();
+                    const reply = await requestChat({
+                        messages,
+                        tools: buildToolDefinitions(),
+                        apiConfig: getApiConfig()
+                    });
 
-                if (content) pushMessage('assistant', content);
+                    // requestChatCompletion 返回 toolCalls（驼峰）；也兼容原始 tool_calls
+                    const toolCalls = Array.isArray(reply?.toolCalls)
+                        ? reply.toolCalls
+                        : (Array.isArray(reply?.tool_calls) ? reply.tool_calls : []);
+                    const content = String(reply?.content || '').trim();
+                    if (content) pushMessage('assistant', content);
 
-                if (!toolCalls.length) {
-                    state.step = '';
-                    return { ok: true, text: content };
-                }
-
-                // 逐个执行工具：只读直接返回结果；写入转成待确认方案
-                for (const call of toolCalls) {
-                    const name = call?.function?.name;
-                    let args = {};
-                    try { args = JSON.parse(call?.function?.arguments || '{}'); } catch (_) { args = {}; }
-                    state.step = '正在执行：' + name;
-                    try {
-                        if (['card_read', 'card_list', 'card_search'].includes(name)) {
-                            const result = runReadTool(name, args);
-                            pushMessage('assistant', '【' + name + '】\n' + JSON.stringify(result, null, 2).slice(0, 4000), { tool: name });
-                        } else {
-                            const plan = runWriteTool(name, args);
-                            state.pending = plan;
-                            pushMessage('assistant', '建议修改：' + plan.summary + (plan.reason ? '\n原因：' + plan.reason : ''), { tool: name });
-                            break; // 一次只让用户确认一件事
-                        }
-                    } catch (error) {
-                        pushMessage('assistant', '【' + name + ' 失败】' + String(error?.message || error), { error: true });
+                    // 没有工具调用 = 模型说完了
+                    if (!toolCalls.length) {
+                        state.step = '';
+                        return { ok: true, text: content };
                     }
+
+                    // 有工具调用：把 assistant 的调用意图放进对话，逐个执行，结果作为 tool 消息回传
+                    const assistantTurn = {
+                        role: 'assistant',
+                        content: content || null,
+                        tool_calls: toolCalls.map((call) => ({
+                            id: call.id || ('call_' + Math.random().toString(36).slice(2, 12)),
+                            type: 'function',
+                            function: { name: call?.function?.name || '', arguments: call?.function?.arguments || '{}' }
+                        }))
+                    };
+                    messages.push(assistantTurn);
+
+                    let brokeForReview = false;
+                    for (let i = 0; i < assistantTurn.tool_calls.length; i += 1) {
+                        const call = assistantTurn.tool_calls[i];
+                        const name = call.function.name;
+                        let args = {};
+                        try { args = JSON.parse(call.function.arguments || '{}'); } catch (_) { args = {}; }
+                        state.step = '正在执行：' + name;
+
+                        try {
+                            if (['card_read', 'card_list', 'card_search'].includes(name)) {
+                                const result = runReadTool(name, args);
+                                const textResult = JSON.stringify(result, null, 2);
+                                // 结果回传模型 + 在界面上留一行轻提示（不刷整段 JSON）
+                                messages.push({
+                                    role: 'tool',
+                                    tool_call_id: call.id,
+                                    content: textResult.slice(0, 12000)
+                                });
+                                const brief = name === 'card_list'
+                                    ? '已读取工程目录'
+                                    : name === 'card_search'
+                                        ? '搜索「' + String(args.query || '') + '」：命中 ' + (result.total ?? 0) + ' 处'
+                                        : '已读取 ' + (result.label || args.path || '');
+                                pushMessage('assistant', brief, { tool: name, quiet: true });
+                            } else {
+                                // 写入工具：产出待确认方案，并把结果也告诉模型（让它知道方案已提交）
+                                const plan = runWriteTool(name, args);
+                                state.pending = plan;
+                                pushMessage('assistant', '建议修改：' + plan.summary + (plan.reason ? '\n原因：' + plan.reason : ''), { tool: name });
+                                messages.push({
+                                    role: 'tool',
+                                    tool_call_id: call.id,
+                                    content: JSON.stringify({ status: 'pending_user_review', summary: plan.summary })
+                                });
+                                brokeForReview = true;
+                                break; // 一次只让用户确认一件事
+                            }
+                        } catch (error) {
+                            const message = String(error?.message || error);
+                            toolErrors.push(message);
+                            pushMessage('assistant', '【' + name + ' 没成功】' + message, { error: true, tool: name, quiet: true });
+                            // 失败也要回传，否则模型会以为工具没被调用而反复重试
+                            messages.push({
+                                role: 'tool',
+                                tool_call_id: call.id,
+                                content: JSON.stringify({ status: 'error', error: message })
+                            });
+                        }
+                    }
+
+                    if (brokeForReview) {
+                        state.step = '';
+                        return { ok: true, pending: true };
+                    }
+                    // 继续下一轮：让模型看到工具结果后再决定
                 }
+
                 state.step = '';
-                return { ok: true };
+                // 有工具报错时把原因带出来——否则用户只看到「没定下改法」，不知道是被规则挡了
+                const lastError = toolErrors.length ? toolErrors[toolErrors.length - 1] : '';
+                pushMessage('assistant', lastError
+                    ? '没能按这个方式改：' + lastError + '\n换个说法，或者告诉我具体改哪一条。'
+                    : '读了几轮还没定下改法。可以再说具体一点，或者直接告诉我要改哪一条。');
+                return { ok: true, exhausted: true, errors: toolErrors };
             } catch (error) {
                 state.error = String(error?.message || error);
                 state.step = '';
@@ -679,9 +746,19 @@
             onChange();
         };
 
+        // 切角色 / 切分支时调用：上一张卡的待确认方案绝不能留到新卡上。
+        const reset = () => {
+            state.pending = null;
+            state.error = '';
+            state.step = '';
+            state.messages = [];
+            state.input = '';
+            onChange();
+        };
+
         return {
             state,
-            open, close, clear, send,
+            open, close, clear, reset, send,
             applyPending, rejectPending,
             // 供测试与外部调用
             inventory: () => buildInventory(getCard()),
