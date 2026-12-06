@@ -11951,7 +11951,7 @@ addEventListener('message',e=>{if(e.data?.type!=='zaojingtai-preview-action')ret
           <button data-creator-tab="ui"><b>05</b><span>UI 模板<small>RP-Hub 状态面板与交互界面</small></span></button>
         </nav>
         <div class="creator-main">
-          <div class="ws-editbar" data-ws-editbar><button type="button" class="secondary" data-ws-back>← 板块列表</button><b data-ws-edit-title></b><button type="button" class="secondary lh-diff-btn" data-action="open-diff">✦ AI Diff</button></div>
+          <div class="ws-editbar" data-ws-editbar><button type="button" class="secondary" data-ws-back>← 板块列表</button><b data-ws-edit-title></b><button type="button" class="secondary" data-action="toggle-copilot" title="AI 工程副驾">副驾</button><button type="button" class="secondary lh-diff-btn" data-action="open-diff">✦ AI Diff</button></div>
           <form id="card-form" autocomplete="off">
             <section class="creator-panel is-active" data-creator-panel="overview">
               <div class="panel-title"><div><h2>初卡总览</h2><p>AI 初稿会自动填入；你可以直接修改。</p></div><div class="stack"><button type="button" class="secondary ag-scope-btn" data-ag-scope="data.name,data.description,data.personality,data.scenario,data.creator_notes,data.tags" data-ag-scope-label="初卡总览（名称/描述/设定/TAG）">✦ 让墨匠改本板块</button><button type="button" class="secondary" data-quick-diff="完善整张初卡">让 AI 完善</button></div></div>
@@ -11973,7 +11973,7 @@ addEventListener('message',e=>{if(e.data?.type!=='zaojingtai-preview-action')ret
         <aside class="creator-ai drawer-panel" aria-hidden="true"><div class="drawer-head"><div><span class="aside-label">AI 工程副驾</span><h2 id="creation-goal">尚未生成初卡</h2></div><button type="button" class="drawer-close" data-action="close-copilot" aria-label="关闭 AI 副驾">关闭</button></div><p id="creation-brief">不是代写，而是有据可查的协作。源码与工作区的实际引用会保留在这里。</p><div class="creator-inventory" id="inventory"></div><section class="ai-evidence-card"><b>AI 本次依据</b><div id="ai-evidence-usage">内置 RP-Hub 源码已就绪；生成或修复时会显示实际引用文件。</div></section><button class="secondary wide" data-action="audit">按过审规则体检</button></aside>
       </div>
       <section class="workspace-library" aria-labelledby="workspace-library-title">
-        <div class="workspace-library-head"><div><h2 id="workspace-library-title">工程素材库</h2><p id="workspace-resource-summary">关联目录或多选文件后，参考卡、图片、代码与设定资料都能参与当前工程。</p></div><button type="button" class="secondary" data-action="connect-workspace">关联 / 重新扫描</button></div>
+        <div class="workspace-library-head"><div><h2 id="workspace-library-title">工程素材库</h2><p id="workspace-resource-summary">关联目录或多选文件后，参考卡、图片、代码与设定资料都能参与当前工程。</p></div><button type="button" class="secondary" data-action="connect-workspace">关联 / 重新扫描</button><button type="button" class="secondary" data-action="toggle-copilot" title="AI 工程副驾：工程目标、素材清单与本次 AI 依据">AI 副驾</button></div>
         <div id="workspace-resource-list" class="workspace-resource-list"></div>
       </section>
       <button type="button" class="secondary" data-flow-next data-ws-next>下一步：质检</button>
