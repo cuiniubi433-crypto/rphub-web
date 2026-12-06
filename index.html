@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-06.7">
+    <meta name="rphub-build" content="2026-12-06.8">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -1159,78 +1159,6 @@
                             </div>
                             </div>
                         </transition>
-                        <!-- 副驾：对话式改卡，和墨匠 AI 工程副驾同一套工具语义 -->
-                        <transition enter-active-class="transition duration-300 ease-out"
-                            enter-from-class="opacity-0 translate-y-2 scale-95"
-                            enter-to-class="opacity-100 translate-y-0 scale-100"
-                            leave-active-class="transition duration-150 ease-in"
-                            leave-from-class="opacity-100 translate-y-0 scale-100"
-                            leave-to-class="opacity-0 translate-y-2 scale-95">
-                            <div v-if="copilotState.open" class="chat-quick-layer">
-                            <div class="chat-quick-backdrop fixed inset-0 z-40" @click="closeCopilot()" aria-hidden="true"></div>
-                            <div
-                                class="chat-quick-shell absolute bottom-[calc(100%+0.75rem)] right-0 z-50 pointer-events-auto w-[min(24rem,calc(100vw-3rem))] max-h-[calc(100dvh-11rem)] transform-gpu origin-bottom-right flex flex-col rounded-2xl overflow-hidden">
-                                <div @click.stop class="chat-quick-panel__head flex flex-none items-start justify-between gap-2 px-3 pt-3 pb-2">
-                                    <div class="min-w-0">
-                                        <h3 class="text-sm font-bold text-gray-700">副驾</h3>
-                                        <p class="text-[11px] text-gray-400 truncate">说哪里不对，它自己读卡改卡；改完当前楼层立即刷新</p>
-                                    </div>
-                                    <div class="flex flex-none items-center gap-1">
-                                        <button type="button" @click="clearCopilot()" title="清空对话"
-                                            class="w-7 h-7 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100">
-                                            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-width="2" d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg>
-                                        </button>
-                                        <button type="button" @click="closeCopilot()" aria-label="关闭副驾"
-                                            class="w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100">
-                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-width="2" d="m6 6 12 12M18 6 6 18"></path></svg>
-                                        </button>
-                                    </div>
-                                </div>
-                                <div class="chat-quick-panel flex-1 min-h-0 px-3 pb-2 flex flex-col gap-2 overflow-y-auto overscroll-contain custom-scrollbar">
-                                    <!-- 对话流 -->
-                                    <div v-if="!copilotState.messages.length" class="rounded-xl bg-gray-50 px-3 py-2.5 text-[11px] leading-relaxed text-gray-500">
-                                        试试这样说：<br>
-                                        · 面板上的好感度点不动了，检查一下 UI 模板<br>
-                                        · 把世界书里带「北境」的三条改成常驻<br>
-                                        · 开场白太干，加一段环境描写<br>
-                                        · 这个面板太挡视线，换到消息顶部
-                                    </div>
-                                    <div v-for="msg in copilotState.messages" :key="msg.id"
-                                        :class="['rounded-xl px-2.5 py-2 leading-relaxed whitespace-pre-wrap break-words',
-                                            msg.quiet ? 'text-[10px] text-gray-400 bg-transparent px-1 py-0.5' : 'text-[11px]',
-                                            !msg.quiet && msg.role === 'user' ? 'bg-primary-50 text-primary-800 self-end max-w-[85%]' : '',
-                                            !msg.quiet && msg.role !== 'user' ? 'bg-gray-50 text-gray-700' : '',
-                                            msg.error ? 'bg-amber-50 text-amber-800' : '']">
-                                        {{ msg.content }}
-                                    </div>
-                                    <p v-if="copilotState.step" class="text-[10px] text-gray-400">{{ copilotState.step }}</p>
-                                    <p v-if="copilotState.error" class="text-[10px] text-red-500">{{ copilotState.error }}</p>
-                                </div>
-                                <!-- 待确认方案 -->
-                                <div v-if="copilotState.pending" class="flex-none border-t border-gray-200/70 px-3 py-2">
-                                    <div class="rounded-xl bg-amber-50/70 px-2.5 py-2">
-                                        <p class="text-[11px] font-semibold text-amber-800">{{ copilotState.pending.summary }}</p>
-                                        <p v-if="copilotState.pending.reason" class="mt-0.5 text-[10px] text-amber-700">{{ copilotState.pending.reason }}</p>
-                                        <div class="mt-1.5 flex gap-1.5">
-                                            <button type="button" @click="applyCopilotPending()" class="flex-1 rounded-lg bg-amber-500 px-2 py-1 text-[11px] font-bold text-white">应用修改</button>
-                                            <button type="button" @click="rejectCopilotPending()" class="flex-1 rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-gray-600 border border-gray-200">放弃</button>
-                                        </div>
-                                    </div>
-                                </div>
-                                <div class="flex-none px-3 pb-3 pt-1.5 flex items-end gap-1.5">
-                                    <textarea v-model="copilotState.input" rows="1"
-                                        @keydown.enter.exact.prevent="sendCopilot()"
-                                        :disabled="copilotState.busy"
-                                        class="settings-control flex-1 resize-none text-xs leading-relaxed"
-                                        placeholder="说要改什么…（Enter 发送，Shift+Enter 换行）"></textarea>
-                                    <button type="button" @click="sendCopilot()" :disabled="copilotState.busy || !copilotState.input.trim()"
-                                        class="settings-create-button flex-none px-3 py-2">
-                                        {{ copilotState.busy ? '…' : '发送' }}
-                                    </button>
-                                </div>
-                            </div>
-                            </div>
-                        </transition>
                         <!-- 即时调控：场景备忘 / 导演纸条 / 叙事颗粒度。改完立刻生效，不用跳设置页。 -->
 
                         <!-- 系统指令：和正文一起发出去，但按系统命令处理，不当角色台词 -->
@@ -1366,8 +1294,8 @@
                                     </svg>
                                 </button>
                                 <button type="button" @click="openCopilot()" class="island-button"
-                                    :class="{ 'is-active': copilotState.open }" :aria-expanded="copilotState.open"
-                                    title="副驾：说哪里不对，它自己读卡改卡">
+                                    :class="{ 'is-active': copilotOpen }" :aria-expanded="copilotOpen"
+                                    title="墨匠副驾：完整工程助手，边玩边改，改完立即生效">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                             d="M11 4a1 1 0 011-1h2a1 1 0 011 1v1.5a1 1 0 001.2.98l1.44-.36a1 1 0 011.17.72l.49 1.87a1 1 0 01-.5 1.12l-1.3.7a1 1 0 000 1.75l1.3.7a1 1 0 01.5 1.12l-.49 1.87a1 1 0 01-1.17.72l-1.44-.36a1 1 0 00-1.2.98V20a1 1 0 01-1 1h-2a1 1 0 01-1-1v-1.5a1 1 0 00-1.2-.98l-1.44.36a1 1 0 01-1.17-.72l-.49-1.87a1 1 0 01.5-1.12l1.3-.7a1 1 0 000-1.75l-1.3-.7a1 1 0 01-.5-1.12l.49-1.87a1 1 0 011.17-.72l1.44.36A1 1 0 0111 5.5V4z"></path>
@@ -4139,7 +4067,7 @@
         // 一次性挂上去，解析器不用被打断。
         (function (stamp) {
             var names = ['custom-image-api', 'background-reasoning', 'image-job-queue', 'built-in-content', 'core-utils', 'api-utils', 'embedding-cache', 'memory-index', 'ui-field-index', 'data-services', 'runtime-services',
-                'worldinfo-tool', 'chat-notes', 'chat-navigator', 'chat-export-full', 'spot-image', 'image-advanced', 'copilot-engine',
+                'worldinfo-tool', 'chat-notes', 'chat-navigator', 'chat-export-full', 'spot-image', 'image-advanced',
                 'cloud-backup', 'update-check', 'ui-components', 'role-slots', 'side-tasks', 'sync-merge', 'cloud-sync', 'mojan-native', 'copilot-integration', 'app'];
             var boot = function () {
                 names.forEach(function (name) {

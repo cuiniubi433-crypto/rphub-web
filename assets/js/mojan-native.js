@@ -5,7 +5,10 @@
  */
 (function () {
     'use strict';
-    const BASE = new URL('../../mojan/studio/', document.currentScript.src);
+    // currentScript 在动态注入/测试环境里可能是 null，退回按本站路径推算。
+    const SELF_SRC = (document.currentScript && document.currentScript.src)
+        || new URL('assets/js/mojan-native.js', location.href).href;
+    const BASE = new URL('../../mojan/studio/', SELF_SRC);
     const MODULES = ['../designs/before-redesign/vendor-markdown-it.min.js','agent-markdown.js',
         'agent-core.js','entry-browser.js','entry-progress.js','worldbook-review.js','artifact-review.js',
         'agent-runtime.js','direct-preview.js','project-agent.js','agent-toolkit.js',
@@ -73,7 +76,11 @@
                 if(key==='referrer')return realWindow.location.href;
                 if(key==='querySelector')return selector=>shadow.querySelector(selector);
                 if(key==='querySelectorAll')return selector=>shadow.querySelectorAll(selector);
-                if(key==='getElementById')return id=>shadow.getElementById(id);
+                if(key==='getElementById')return id=>{
+                    // ShadowRoot 的 getElementById 不是所有引擎都有，退回属性选择器
+                    if(shadow.getElementById)return shadow.getElementById(id);
+                    let found=null;for(const el of shadow.querySelectorAll('[id]')){if(el.id===id){found=el;break;}}return found;
+                };
                 if(key==='getElementsByTagName')return tag=>shadow.querySelectorAll(tag);
                 if(key==='activeElement')return shadow.activeElement||body;
                 if(key==='elementFromPoint')return (x,y)=>shadow.elementFromPoint?.(x,y)||shadow.activeElement||body;
@@ -144,9 +151,13 @@
             const run=new Function('scope','with(scope){return (function(){\n'+source+'\n}).call(window);}\n//# sourceURL=mojan-native/'+name);
             return run(proxyWindow);
         };
-        const show=()=>{host.hidden=false;host.style.display='block';};
+        const show=()=>{host.hidden=false;host.style.display='block';status.textContent=linkedProject?'已绑定当前对话':'正在准备完整引擎…';};
         const hide=()=>{host.hidden=true;host.style.display='none';currentOptions.onClose?.();};
         header.querySelector('[data-mc-close]').onclick=hide;
+        // 桌面按 ESC、手机按返回键都走同一条关闭路径
+        const onKeyDown=event=>{if(event.key==='Escape'&&!host.hidden){event.preventDefault();hide();}};
+        realWindow.addEventListener('keydown',onKeyDown,true);
+        bindings.push(['keydown',onKeyDown,true]);
         const getScope=()=>String(currentOptions.getScopeId?.()||'');
         const projectKey=scopeId=>'rphub:'+encodeURIComponent(scopeId);
         const syncApi = () => {
@@ -203,17 +214,18 @@
             const deadline=Date.now()+20000;
             while(!shadow.querySelector('#lh-agent')){if(Date.now()>deadline)throw Error('墨匠完整界面初始化超时');await new Promise(r=>realWindow.setTimeout(r,40));}
             await scope.Zaojing.projects.ready;
-            shadow.addEventListener('rp-card-changed',queueApply);
             const h=scope.Zaojing.integrationHost;
-            // 所有已持久化的修改都走同一热同步口（含 AI 分批提交、预览应用和撤销）。
-            const persist=scope.Zaojing.workspace.persist;
-            scope.Zaojing.workspace.persist=async function(...args){const result=await persist.apply(this,args);queueApply();return result;};
+            // 热回写必须挂在 rp-card-changed 上：saveProjectAgent 是「先落盘 → 再 renderWorkspace()
+            // → 最后派发事件」，只有事件到达时表单里才是新内容。挂在 persist 会读到改之前的快照。
+            shadow.addEventListener('rp-card-changed',queueApply);
             await sync();
-            return {host,shadow,scope:proxyWindow,errors,show,hide,sync,apply,
-                async bind(opts){currentOptions=opts;show();if(h.projectId()!==projectKey(getScope())||expectedCard!==JSON.stringify(currentOptions.getCard?.()))await sync();},
-                async stop(){await h.stopProjectTasks();},
-                async suspend(){await h.stopProjectTasks();hide();},
-                async destroy(){await h.stopProjectTasks();eventBus.dispatchEvent(new Event('pagehide'));controller.abort();timers.forEach(realWindow.clearTimeout);intervals.forEach(realWindow.clearInterval);rafs.forEach(realWindow.cancelAnimationFrame);bindings.forEach(args=>realWindow.removeEventListener(...args));host.remove();}
+            return {get host(){return scope.Zaojing.integrationHost;},shadow,scope:proxyWindow,errors,show,hide,sync,apply,
+                async bind(opts){currentOptions=opts;show();
+                    const live=scope.Zaojing.integrationHost;
+                    if(!live||live.projectId()!==projectKey(getScope())||expectedCard!==JSON.stringify(currentOptions.getCard?.()))await sync();},
+                async stop(){await scope.Zaojing.integrationHost?.stopProjectTasks?.();},
+                async suspend(){await scope.Zaojing.integrationHost?.stopProjectTasks?.();hide();},
+                async destroy(){await scope.Zaojing.integrationHost?.stopProjectTasks?.();eventBus.dispatchEvent(new Event('pagehide'));controller.abort();timers.forEach(realWindow.clearTimeout);intervals.forEach(realWindow.clearInterval);rafs.forEach(realWindow.cancelAnimationFrame);bindings.forEach(args=>realWindow.removeEventListener(...args));host.remove();}
             };
         } catch(e){status.textContent='副驾加载失败：'+e.message;errors.push({tag:'boot',message:e.message});throw e;}
     }

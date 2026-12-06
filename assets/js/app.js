@@ -4578,46 +4578,61 @@ const app = createApp({
             spotImage.open(messageIndex, { selectedText, content: message.content });
             if (!spotImageState.paragraphs.length) showToast('这条回复没有可插入的段落', 'warning');
         };
-        // ── 副驾：对话式改卡 Agent，放在聊天界面里 ──
-        // 和墨匠「AI 工程副驾」同一套工具语义：先读工程 → 出修改方案 → 用户确认 → 热同步到当前角色。
-        // 关键：改完立刻重挂 UI 块，当前楼层和下一轮对话都用新配置。
-        const currentCardForCopilot = () => {
+        // ── 副驾：完整墨匠引擎（原生挂载，非 iframe）──
+        // 走 RPHubMojanNative：Shadow DOM 内跑 APK 原版 workbench + agent-ui，
+        // 50 个工程动作全在，不经我重写。这里只负责宿主契约与热回写。
+        const copilotOpen = ref(false);
+        const copilotBusy = ref(false);
+        const currentScopeId = () => {
+            const char = currentCharacter.value;
+            if (!char) return '';
+            const branchId = activeStoryBranchId?.value || 'main';
+            return char.uuid ? `${char.uuid}::${branchId}` : '';
+        };
+        // 副驾要的卡是 chara_card_v3 形状；从当前角色现场组装，不复制一份真相。
+        const copilotCard = () => {
             const char = currentCharacter.value;
             if (!char) return null;
             return {
+                spec: 'chara_card_v3', spec_version: '3.0',
                 data: {
                     name: char.name || '',
                     description: char.description || '',
                     personality: char.personality || '',
-                    first_mes: char.first_mes || '',
-                    mes_example: char.mes_example || '',
                     scenario: char.scenario || '',
                     creator_notes: char.creator_notes || '',
+                    first_mes: char.first_mes || '',
+                    mes_example: char.mes_example || '',
+                    alternate_greetings: Array.isArray(char.alternateGreetings) ? char.alternateGreetings : [],
                     tags: Array.isArray(char.tags) ? char.tags : [],
                     character_book: { entries: Array.isArray(char.worldInfo) ? char.worldInfo : [] },
-                    extensions: {
-                        regex_scripts: Array.isArray(char.regexScripts) ? char.regexScripts : []
-                    },
+                    extensions: { regex_scripts: Array.isArray(char.regexScripts) ? char.regexScripts : [] },
                     uiTemplates: Array.isArray(char.uiTemplates) ? char.uiTemplates : []
                 }
             };
         };
 
-        // 把副驾改好的卡写回当前角色，然后立刻刷新当前楼层 UI。
-        const applyCardFromCopilot = async (nextCard) => {
+        // 副驾提交 → 写回角色 → 当前楼层立即刷新。
+        // 必须校验作用域：异步请求回来时用户可能已经换卡，不能写到别人身上。
+        const applyCardFromCopilot = async (nextCard, meta = {}) => {
             const char = currentCharacter.value;
             if (!char) throw new Error('当前没有角色卡');
+            const expectedScope = meta.scopeId;
+            if (expectedScope && currentScopeId() !== expectedScope) {
+                throw new Error('角色或分支已切换，这次修改没有写入');
+            }
             const data = nextCard?.data || {};
-            char.name = data.name ?? char.name;
-            char.description = data.description ?? char.description;
-            char.personality = data.personality ?? char.personality;
-            char.first_mes = data.first_mes ?? char.first_mes;
-            char.mes_example = data.mes_example ?? char.mes_example;
-            char.creator_notes = data.creator_notes ?? char.creator_notes;
+            if (typeof data.name === 'string') char.name = data.name;
+            if (typeof data.description === 'string') char.description = data.description;
+            if (typeof data.personality === 'string') char.personality = data.personality;
+            if (typeof data.scenario === 'string') char.scenario = data.scenario;
+            if (typeof data.creator_notes === 'string') char.creator_notes = data.creator_notes;
+            if (typeof data.first_mes === 'string') char.first_mes = data.first_mes;
+            if (typeof data.mes_example === 'string') char.mes_example = data.mes_example;
+            if (Array.isArray(data.alternate_greetings)) char.alternateGreetings = data.alternate_greetings;
             if (Array.isArray(data.tags)) char.tags = data.tags;
             if (Array.isArray(data.character_book?.entries)) {
                 char.worldInfo = data.character_book.entries;
-                // getCombinedWorldInfo 在后面才声明（TDZ），这里内联等价逻辑：全局条目 + 本卡条目
                 const globalEntries = JSON.parse(JSON.stringify(globalWorldInfo.value || []))
                     .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
                 const cardEntries = JSON.parse(JSON.stringify(char.worldInfo || []))
@@ -4632,37 +4647,54 @@ const app = createApp({
             if (Array.isArray(data.uiTemplates)) {
                 char.uiTemplates = data.uiTemplates.map(t => normalizeUiTemplate({ ...t, scope: 'character' }));
             }
-            // 立即生效：重挂 UI 块 + 存盘
+            // 立即生效：已渲染楼层的 UI 块重挂 + 存盘
             attachUiTemplateBlocksToLastAssistant();
             debouncedSaveData({ saveMemories: false });
         };
 
-        const copilot = window.RPHubCopilot.create({
-            getCard: currentCardForCopilot,
-            applyCard: applyCardFromCopilot,
+        const copilotHost = {
+            getCard: copilotCard,
+            getScopeId: currentScopeId,
             getApiConfig: () => {
-                // 跟随当前生效的聊天槽位（可能是主模型，也可能是某个分工槽位）
                 const slot = typeof getSlotApiConfig === 'function'
                     ? getSlotApiConfig(getActiveChatSlotIndex())
-                    : { apiUrl: settings.apiUrl, apiKey: settings.apiKey };
-                return { apiUrl: slot?.apiUrl || settings.apiUrl, apiKey: slot?.apiKey || settings.apiKey, model: settings.model };
+                    : null;
+                return {
+                    apiUrl: slot?.apiUrl || settings.apiUrl || '',
+                    apiKey: slot?.apiKey || settings.apiKey || '',
+                    model: settings.model || ''
+                };
             },
-            requestChat: async ({ messages, tools, apiConfig }) => {
-                // requestChatCompletion 要的是 { url, apiKey, model, messages }，不是 apiUrl
-                return await requestChatCompletion({
-                    url: buildApiEndpoint(apiConfig.apiUrl, 'chat/completions'),
-                    apiKey: apiConfig.apiKey,
-                    model: apiConfig.model,
-                    messages,
-                    tools,
-                    temperature: 0.3
-                });
-            },
-            // showToast 在后面才声明（TDZ），包一层惰性调用
-            showToast: (...args) => showToast(...args),
-            onChange: () => {}
-        });
-        const copilotState = copilot.state;
+            applyCard: applyCardFromCopilot,
+            onClose: () => { copilotOpen.value = false; }
+        };
+
+        const openCopilot = async () => {
+            if (copilotOpen.value) {
+                window.RPHubMojanNative?.getInstance?.()?.show?.();
+                return;
+            }
+            if (!window.RPHubMojanNative) { showToast('副驾模块未加载，请刷新页面', 'error'); return; }
+            if (!currentCharacter.value) { showToast('先选一张角色卡', 'warning'); return; }
+            copilotOpen.value = true;
+            copilotBusy.value = true;
+            showToast('正在加载墨匠副驾…', 'info');
+            try {
+                const inst = await window.RPHubMojanNative.open(copilotHost);
+                inst.show?.();
+                showToast('副驾已就绪', 'success');
+            } catch (error) {
+                copilotOpen.value = false;
+                showToast('副驾加载失败：' + (error?.message || error), 'error', 6000);
+                window.RPHubMojanNative?.getInstance?.()?.hide?.();
+            } finally {
+                copilotBusy.value = false;
+            }
+        };
+        const closeCopilot = () => {
+            window.RPHubMojanNative?.close?.();
+            copilotOpen.value = false;
+        };
 
         const runSpotImage = async () => {
             try {
@@ -12432,14 +12464,7 @@ const app = createApp({
             chatNavState, chatNav, highlightedChatIndex, highlightedChatRanges, CHAT_SEARCH_HIT_CLASS,
             spotImageState, spotImage, openSpotImageForMessage, runSpotImage, applySpotImageToMessage,
             applyCharacterScopedResources, // 切角色后同步世界书/正则
-            copilotState, copilot,
-            resetCopilot: () => copilot.reset(),
-            openCopilot: () => copilot.open(),
-            closeCopilot: () => copilot.close(),
-            clearCopilot: () => copilot.clear(),
-            sendCopilot: (text) => copilot.send(text),
-            applyCopilotPending: () => copilot.applyPending(),
-            rejectCopilotPending: () => copilot.rejectPending(),
+            copilotOpen, copilotBusy, openCopilot, closeCopilot,
             reattachUiBlocks: () => {
                 const ok = attachUiTemplateBlocksToLastAssistant();
                 showToast(ok ? 'UI 块已重挂到最新回复' : '当前没有可挂载的 AI 回复', ok ? 'success' : 'info');
