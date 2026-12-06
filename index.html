@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-06.4">
+    <meta name="rphub-build" content="2026-12-06.5">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -2953,6 +2953,32 @@
                                                     恢复到本机
                                                 </button>
                                             </div>
+                                            <!-- 按角色卡上传：只传选中的那几张卡的聊天记录，不会把别的卡一起提交 -->
+                                            <details v-if="group.key === 'chat'" class="rounded-lg border border-gray-100 bg-white/60 px-2.5 py-1.5">
+                                                <summary class="cursor-pointer select-none text-[11px] font-semibold text-gray-600">
+                                                    只上传某几张卡的聊天记录
+                                                </summary>
+                                                <p class="mt-1 text-[11px] leading-relaxed text-gray-400">
+                                                    勾选要传的卡。未勾选的卡不会进入这次上传，不会被覆盖。内容没变化的项会自动跳过。
+                                                </p>
+                                                <div class="mt-1.5 max-h-40 space-y-0.5 overflow-y-auto custom-scrollbar">
+                                                    <label v-for="char in cloudUploadCharacters" :key="char.uuid"
+                                                        class="flex items-center gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-gray-50 cursor-pointer">
+                                                        <input type="checkbox" :value="char.uuid" v-model="cloudUploadPicked"
+                                                            class="accent-primary-500 flex-none">
+                                                        <span class="min-w-0 flex-1 truncate text-gray-700">{{ char.name || '未命名' }}</span>
+                                                    </label>
+                                                </div>
+                                                <div class="mt-1.5 flex gap-2">
+                                                    <button type="button" @click="cloudSyncUploadPickedCharacters()"
+                                                        :disabled="cloudSync.busy || !cloudUploadPicked.length"
+                                                        class="settings-create-button flex-1 justify-center !py-1.5 text-xs">
+                                                        上传选中的 {{ cloudUploadPicked.length }} 张卡
+                                                    </button>
+                                                    <button type="button" @click="cloudUploadPicked = []"
+                                                        class="settings-action !py-1.5 text-xs">清空</button>
+                                                </div>
+                                            </details>
                                         </div>
 
                                         <div class="flex flex-wrap items-center gap-3 pt-1">

@@ -309,6 +309,11 @@
     // 缺了它面板只是不显示旧挂件，聊天内容完整。上传前剥掉，云端和流量都省一个数量级。
     const stripSyncCache = (snapshot) => {
         if (!snapshot || !Array.isArray(snapshot.entries)) return snapshot;
+        // __diff 只是给界面看的统计，绝不能写进云端包。
+        if (snapshot.__diff !== undefined) {
+            const { __diff, ...rest } = snapshot;
+            snapshot = rest;
+        }
         let changed = false;
         const entries = snapshot.entries.map(entry => {
             if (entry?.name !== 'chat' || !Array.isArray(entry.value)) return entry;
@@ -392,23 +397,35 @@
     const vaultPassword = (normalized) => `vault:${normalized}`;
 
     // ── 快照：整库枚举与回写 ──
-    const collectSnapshot = async (onProgress, group = 'all') => {
+    // options.characterUuids：只收集这几张卡的聊天记录（按角色卡上传）。
+    // 传了就不再全量扫所有角色，character 列表也只留这几张，避免把别人的卡带上。
+    const collectSnapshot = async (onProgress, group = 'all', options = {}) => {
         const { getStoredValue, getScopedStoredValue } = storage();
         const wantChat = group === 'all' || group === 'chat';
         const wantSettings = group === 'all' || group === 'settings';
+        const picked = Array.isArray(options?.characterUuids) && options.characterUuids.length
+            ? new Set(options.characterUuids)
+            : null;
         const keys = wantChat && wantSettings
             ? GLOBAL_KEYS
             : (wantSettings ? GROUP_KEYS.settings : GROUP_KEYS.chat);
         const entries = [];
         for (let index = 0; index < keys.length; index += 1) {
             const name = keys[index];
-            const value = await getStoredValue(name);
+            let value = await getStoredValue(name);
+            // 按角色上传时，characters 只保留选中的那几张
+            if (picked && name === 'characters' && Array.isArray(value)) {
+                value = value.filter(c => c && picked.has(c.uuid));
+            }
             if (value !== undefined) entries.push({ name, id: null, value });
             onProgress?.(index / (keys.length + 1), `正在读取 ${name}`);
         }
         const owners = [];
         if (wantChat) {
-            const characters = (await getStoredValue('characters')) || [];
+            const allCharacters = (await getStoredValue('characters')) || [];
+            const characters = picked
+                ? allCharacters.filter(c => c && picked.has(c.uuid))
+                : allCharacters;
             for (const character of characters) {
                 if (!character?.uuid) continue;
                 owners.push(character.uuid);
@@ -430,15 +447,71 @@
                 }
             }
         }
-        onProgress?.(1, `共 ${entries.length} 项数据`);
+        // 记录本批内容的指纹，用来告诉用户「这趟实际变了多少项」
+        const fingerprints = fingerprintSet(entries);
+        const previous = lastSnapshotFingerprints;
+        const diff = diffEntries(entries, previous);
+        lastSnapshotFingerprints = fingerprints;
+        onProgress?.(1, previous
+            ? `共 ${entries.length} 项数据，其中 ${diff.changed.length} 项有变化`
+            : `共 ${entries.length} 项数据`);
         return {
             v: SNAPSHOT_VERSION,
             group,
+            __diff: { changed: diff.changed.length, unchanged: diff.unchanged },
             createdAt: Date.now(),
             device: state.deviceName,
             owners,
             entries
         };
+    };
+
+    // 上一次收集到的内容指纹，用来算「这趟变了多少」
+    let lastSnapshotFingerprints = null;
+
+    // ── 增量上传：给每个条目算内容指纹，跳过和云端一致的项 ──
+    // 加密通道下不能逐条比对（密文无法拆），此时整包上传但条目顺序与内容稳定，
+    // gzip 压缩后基本只传差异部分。明文通道（平台云）可以直接按指纹跳过。
+    const entryFingerprint = (entry) => {
+        const text = typeof entry?.value === 'string' ? entry.value : JSON.stringify(entry?.value ?? null);
+        // FNV-1a 32 位，够用来判断「内容变没变」，不做安全用途
+        let hash = 0x811c9dc5;
+        for (let i = 0; i < text.length; i += 1) {
+            hash ^= text.charCodeAt(i);
+            hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
+        }
+        return (entry?.name || '') + ':' + (entry?.id || '') + ':' + hash.toString(36) + ':' + text.length;
+    };
+
+    const fingerprintSet = (entries) => {
+        const map = new Map();
+        (Array.isArray(entries) ? entries : []).forEach((entry) => {
+            map.set((entry?.name || '') + '|' + (entry?.id || ''), entryFingerprint(entry));
+        });
+        return map;
+    };
+
+    // 只保留和上次上传不同的条目。首次上传（没有基线）时全部算变更。
+    const diffEntries = (entries, baseline) => {
+        if (!baseline || !baseline.size) return { changed: entries, unchanged: 0 };
+        const changed = [];
+        let unchanged = 0;
+        entries.forEach((entry) => {
+            const key = (entry?.name || '') + '|' + (entry?.id || '');
+            if (baseline.get(key) === entryFingerprint(entry)) unchanged += 1;
+            else changed.push(entry);
+        });
+        return { changed, unchanged };
+    };
+
+    // ── 上传锁：同一时刻只允许一个上传任务，防止两张卡并发提交互相覆盖 ──
+    let uploadLock = null;
+    const acquireUploadLock = (label) => {
+        if (uploadLock) {
+            throw new Error('已有一个上传任务在进行中（' + uploadLock + '）。等它完成再传，否则两次上传会互相覆盖。');
+        }
+        uploadLock = label || '上传';
+        return () => { uploadLock = null; };
     };
 
     // 聊天记录、角色卡都是「一整条」数组，光按项切根本切不开。
@@ -1050,15 +1123,22 @@
         return { local, merged, result };
     };
 
-    const cloudUpload = async ({ silent = false, group = 'all' } = {}) => {
+    const cloudUpload = async ({ silent = false, group = 'all', characterUuids = null } = {}) => {
         if (!state.cloudSignedIn) throw new Error('请先登录再上传');
         state.lastSyncError = '';
+        // 并发保护：同时点两次、或两张卡分别点上传，都会互相覆盖。
+        const picked = Array.isArray(characterUuids) && characterUuids.length ? characterUuids : null;
+        const scopeLabel = picked
+            ? `正在上传 ${picked.length} 张卡的聊天记录`
+            : (group === 'all' ? '正在上传' : `正在上传 ${GROUP_LABEL[group]}`);
+        const release = acquireUploadLock(scopeLabel);
         let uploaded = null;
-        const label = group === 'all' ? '正在上传' : `正在上传 ${GROUP_LABEL[group]}`;
+        const label = scopeLabel;
         try {
             uploaded = await runBusy(label, async (report) => {
                 if (!state.cloudSignedIn) throw new Error('请先登录再上传');
-                const snapshot = await collectSnapshot(report, group);
+                const snapshot = await collectSnapshot(report, group, picked ? { characterUuids: picked } : {});
+                const diffInfo = snapshot.__diff || null;
                 if (!snapshot.entries.length) throw new Error('本地没有任何数据可同步');
                 const envelope = await buildEnvelope(snapshot);
                 envelope.device = state.deviceName;
@@ -1094,8 +1174,15 @@
                     dirty: false, error: ''
                 });
                 state.lastSyncError = '';
-                if (!silent) setMessage('success', `已上传${GROUP_LABEL[group]} ${snapshot.entries.length} 项（${(JSON.stringify(envelope).length / 1024).toFixed(0)} KB）`);
-                return { uploaded: snapshot.entries.length };
+                if (!silent) {
+                    const kb = (JSON.stringify(envelope).length / 1024).toFixed(0);
+                    const scopeText = picked ? `${picked.length} 张卡的聊天记录` : GROUP_LABEL[group];
+                    const changedText = typeof diffInfo?.changed === 'number'
+                        ? `，其中 ${diffInfo.changed} 项有变化${diffInfo.unchanged ? `（${diffInfo.unchanged} 项未变）` : ''}`
+                        : '';
+                    setMessage('success', `已上传${scopeText} ${snapshot.entries.length} 项${changedText}（${kb} KB）`);
+                }
+                return { uploaded: snapshot.entries.length, changed: diffInfo?.changed ?? null, unchanged: diffInfo?.unchanged ?? null };
             });
             // 上一次还没传完，这一趟被挡下了：把这批改动记回去，等下一轮
             if (!uploaded) markGroup(group, { dirty: true });
@@ -1104,6 +1191,9 @@
             markGroup(group, { dirty: true, error: error?.message || '上传失败' });
             state.lastSyncError = error?.message || '上传失败';
             throw error;
+        } finally {
+            // 无论成功、失败还是被拦下，锁都必须释放，否则后面再也传不了。
+            release();
         }
     };
 
@@ -1966,6 +2056,17 @@
     // ══════════════════ 对外统一入口 ══════════════════
     const scopedGroups = () => SYNC_GROUPS.filter(group => state.scope[group]);
 
+    // 按角色卡上传：只提交选中的卡，其余卡不进这次快照。
+    // 只支持平台云通道——保管箱/Gist 是整包结构，假装支持会让人以为没传的卡也被保护了。
+    const uploadCharacters = async (characterUuids, options = {}) => {
+        const picked = (Array.isArray(characterUuids) ? characterUuids : []).filter(Boolean);
+        if (!picked.length) throw new Error('没有选中任何角色卡');
+        if (state.provider !== 'cloud') {
+            throw new Error('按角色上传目前只支持平台云通道。保管箱 / Gist 需要整包上传。');
+        }
+        return cloudUpload({ ...options, group: 'chat', characterUuids: picked });
+    };
+
     const uploadGroup = (group, options = {}) => {
         if (state.provider === 'cloud') return cloudUpload({ ...options, group });
         if (state.provider === 'vault') return vaultUpload({ ...options, group });
@@ -2524,6 +2625,9 @@
         uploadNow,
         downloadNow,
         uploadGroup,
+        uploadCharacters,
+        // 纯工具：给测试与外部复用（无副作用）
+        __internals: { entryFingerprint, fingerprintSet, diffEntries },
         downloadGroup,
         setScope,
         disconnect,

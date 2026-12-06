@@ -2254,6 +2254,8 @@ const app = createApp({
             toast: (...args) => showToast(...args)
         });
         // Export Modal State
+        // 按角色卡上传时勾选的 uuid 列表
+        const cloudUploadPicked = ref([]);
         const showExportModal = ref(false);
         const exportType = ref(null); // 'presets', 'regex', 'worldinfo', 'uitemplates'
         const exportItems = ref([]);
@@ -12344,6 +12346,21 @@ const app = createApp({
             cloudSyncUpload: () => window.RPHubCloudSync?.uploadNow(),
             cloudSyncDownload: () => window.RPHubCloudSync?.downloadNow(),
             cloudSyncUploadGroup: (group) => Promise.resolve(window.RPHubCloudSync?.uploadGroup(group)).catch(() => { }),
+            // 按角色卡上传：只提交选中的卡，未选中的不会进入这次快照
+            cloudUploadCharacters: computed(() => (Array.isArray(characters.value) ? characters.value.filter(c => c && c.uuid) : [])),
+            cloudSyncUploadPickedCharacters: async () => {
+                const picked = Array.isArray(cloudUploadPicked.value) ? cloudUploadPicked.value.slice() : [];
+                if (!picked.length) { showToast('先勾选要上传的角色卡', 'info'); return; }
+                // 锁在任何上传入口共用：同时点两次、或两张卡分别点，都会被挡住
+                const api = window.RPHubCloudSync;
+                if (!api?.uploadCharacters) { showToast('云同步模块不可用', 'error'); return; }
+                try {
+                    await api.uploadCharacters(picked);
+                    cloudUploadPicked.value = [];
+                } catch (error) {
+                    showToast(error?.message || '上传失败', 'error', 4000);
+                }
+            },
             cloudSyncDownloadGroup: (group) => Promise.resolve(window.RPHubCloudSync?.downloadGroup(group)).catch(() => { }),
             cloudSyncSetScope: (group, value) => window.RPHubCloudSync?.setScope(group, value),
             cloudSyncVaultCreate: () => Promise.resolve(window.RPHubCloudSync?.vaultCreate()).catch(() => { }),
