@@ -4574,6 +4574,101 @@ const app = createApp({
             spotImage.open(messageIndex, { selectedText, content: message.content });
             if (!spotImageState.paragraphs.length) showToast('这条回复没有可插入的段落', 'warning');
         };
+        // ── 聊天副驾：一边玩一边改，改完立即生效 ──
+        // 场景：UI 出 bug 点不动、想换面板位置、临时关某条世界书/正则，
+        // 都在聊天页直接改，写回当前角色后重挂 UI 块，下一轮对话自然用新配置。
+        const showCopilotPanel = ref(false);
+        const copilotTab = ref('ui'); // 'ui' | 'wi' | 'rx'
+        const copilotTemplateId = ref('');
+        const copilotHtmlDraft = ref('');
+        const copilotVarDraft = ref('');
+        const copilotVarError = ref('');
+        const copilotAppliedAt = ref(0);
+
+        const copilotTemplates = computed(() => (currentCharacter.value ? currentUiTemplates.value : []));
+        const copilotSelectedTemplate = computed(() => copilotTemplates.value.find(t => t.id === copilotTemplateId.value) || null);
+
+        const loadCopilotDraft = () => {
+            const template = copilotSelectedTemplate.value;
+            copilotHtmlDraft.value = template ? String(template.htmlTemplate || '') : '';
+            copilotVarDraft.value = template ? JSON.stringify(template.variableState || {}, null, 2) : '{}';
+            copilotVarError.value = '';
+        };
+
+        const openCopilotPanel = () => {
+            showChatModelSelector.value = false; // 与快捷面板互斥，避免叠两层浮窗
+            copilotTab.value = 'ui';
+            const first = copilotTemplates.value.find(t => t.enabled !== false) || copilotTemplates.value[0];
+            copilotTemplateId.value = first?.id || '';
+            loadCopilotDraft();
+            showCopilotPanel.value = true;
+        };
+        const closeCopilotPanel = () => { showCopilotPanel.value = false; };
+        const selectCopilotTemplate = (id) => {
+            copilotTemplateId.value = id;
+            loadCopilotDraft();
+        };
+
+        // 核心：写回模板 → 重挂 UI 块 → 防抖存盘。当前楼层与下一轮对话都立即用新配置。
+        const applyCopilotUiChanges = () => {
+            const template = copilotSelectedTemplate.value;
+            if (!template) { showToast('先选一个模板', 'info'); return false; }
+            // 事务性：先全部校验，任何一项失败都不写入，避免半更新状态。
+            let nextVariables = template.variableState;
+            if (copilotVarDraft.value.trim()) {
+                try {
+                    nextVariables = JSON.parse(copilotVarDraft.value);
+                    copilotVarError.value = '';
+                } catch (error) {
+                    copilotVarError.value = '变量 JSON 写错了，本轮未生效：' + error.message;
+                    showToast(copilotVarError.value, 'warning', 4000);
+                    return false;
+                }
+            }
+            template.htmlTemplate = copilotHtmlDraft.value;
+            template.variableState = nextVariables;
+            ensureCurrentUiTemplates();
+            attachUiTemplateBlocksToLastAssistant();
+            debouncedSaveData({ saveMemories: false });
+            copilotAppliedAt.value = Date.now();
+            showToast('已生效：当前楼层已刷新，下一轮对话用新配置', 'success', 3000);
+            return true;
+        };
+
+        const toggleCopilotTemplateEnabled = () => {
+            const template = copilotSelectedTemplate.value;
+            if (!template) return;
+            template.enabled = template.enabled === false;
+            attachUiTemplateBlocksToLastAssistant();
+            debouncedSaveData({ saveMemories: false });
+        };
+        const setCopilotPlacement = (placement) => {
+            const template = copilotSelectedTemplate.value;
+            if (!template) return;
+            template.placement = placement === 'top' ? 'top' : 'bottom';
+            attachUiTemplateBlocksToLastAssistant();
+            debouncedSaveData({ saveMemories: false });
+        };
+        // UI 卡死急救：不动数据，只把 UI 块重新挂到最新 AI 消息上。
+        const reattachUiBlocks = () => {
+            const ok = attachUiTemplateBlocksToLastAssistant();
+            showToast(ok ? 'UI 块已重挂到最新回复' : '当前没有可挂载的 AI 回复', ok ? 'success' : 'info');
+        };
+
+        // 世界书 / 正则：轻量开关，切完即存。
+        const copilotWorldInfo = computed(() => (Array.isArray(worldInfo.value) ? worldInfo.value : []));
+        const toggleCopilotWorldInfo = (entry) => {
+            if (!entry) return;
+            entry.enabled = entry.enabled === false;
+            debouncedSaveData({ saveMemories: false });
+        };
+        const copilotRegexScripts = computed(() => (Array.isArray(regexScripts.value) ? regexScripts.value : []));
+        const toggleCopilotRegex = (script) => {
+            if (!script) return;
+            script.enabled = script.enabled === false;
+            debouncedSaveData({ saveMemories: false });
+        };
+
         const runSpotImage = async () => {
             try {
                 // 通过队列管理聚焦生图请求
@@ -12324,6 +12419,12 @@ const app = createApp({
             saveData, debouncedSaveData, saveChatHistoryNow,
             chatNavState, chatNav, highlightedChatIndex, highlightedChatRanges, CHAT_SEARCH_HIT_CLASS,
             spotImageState, spotImage, openSpotImageForMessage, runSpotImage, applySpotImageToMessage,
+            showCopilotPanel, copilotTab, copilotTemplateId, copilotHtmlDraft, copilotVarDraft, copilotVarError,
+            applyCharacterScopedResources, // 切角色后同步世界书/正则（副驾与测试共用）
+            copilotAppliedAt, copilotTemplates, copilotSelectedTemplate, copilotWorldInfo, copilotRegexScripts,
+            openCopilotPanel, closeCopilotPanel, selectCopilotTemplate, applyCopilotUiChanges,
+            toggleCopilotTemplateEnabled, setCopilotPlacement, reattachUiBlocks,
+            toggleCopilotWorldInfo, toggleCopilotRegex,
             exportFullChat, importFullChat,
             chatNotesState, saveChatNotes: () => chatNotes.saveSceneNote(),
             setNarrativeGranularity: (value) => chatNotes.setGranularity(value),
