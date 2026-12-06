@@ -447,11 +447,13 @@
                 }
             }
         }
-        // 记录本批内容的指纹，用来告诉用户「这趟实际变了多少项」
+        // 记录本批内容的指纹，用来告诉用户「这趟实际变了多少项」。
+        // 按作用域分别存基线，避免不同通道/不同角色范围互相污染。
+        const baselineKey = baselineKeyOf(group, options?.characterUuids);
         const fingerprints = fingerprintSet(entries);
-        const previous = lastSnapshotFingerprints;
+        const previous = fingerprintBaselines.get(baselineKey) || null;
         const diff = diffEntries(entries, previous);
-        lastSnapshotFingerprints = fingerprints;
+        fingerprintBaselines.set(baselineKey, fingerprints);
         onProgress?.(1, previous
             ? `共 ${entries.length} 项数据，其中 ${diff.changed.length} 项有变化`
             : `共 ${entries.length} 项数据`);
@@ -466,8 +468,12 @@
         };
     };
 
-    // 上一次收集到的内容指纹，用来算「这趟变了多少」
-    let lastSnapshotFingerprints = null;
+    // 上一次收集到的内容指纹，用来算「这趟变了多少」。
+    // 必须按「分组 + 角色范围」分别记：否则 Gist / WebDAV / 自动同步各跑一次
+    // 就会把基线互相覆盖，变化项统计全错。
+    const fingerprintBaselines = new Map();
+    const baselineKeyOf = (group, characterUuids) => group + '|' +
+        (Array.isArray(characterUuids) && characterUuids.length ? characterUuids.slice().sort().join(',') : '*');
 
     // ── 增量上传：给每个条目算内容指纹，跳过和云端一致的项 ──
     // 加密通道下不能逐条比对（密文无法拆），此时整包上传但条目顺序与内容稳定，
@@ -575,7 +581,9 @@
     // 拆完数组后，再按「一项数据」为最小单位装片，不跨项切断。
     // 某一项自己就超了目标大小（比如一个巨大的世界书对象），让它独占一片，只要不撞单次上限就行。
     const chunkSnapshot = (snapshot, limit = VAULT_PART_BYTES) => {
-        const base = { ...snapshot, entries: [] };
+        // __diff 只是界面统计，绝不能跟着分片写进保管箱。
+        const { __diff, ...clean } = snapshot || {};
+        const base = { ...clean, entries: [] };
         const emptySize = JSON.stringify(base).length;
         const chunks = [];
         let entries = [];
@@ -1137,9 +1145,57 @@
         try {
             uploaded = await runBusy(label, async (report) => {
                 if (!state.cloudSignedIn) throw new Error('请先登录再上传');
-                const snapshot = await collectSnapshot(report, group, picked ? { characterUuids: picked } : {});
+                let snapshot = await collectSnapshot(report, group, picked ? { characterUuids: picked } : {});
                 const diffInfo = snapshot.__diff || null;
                 if (!snapshot.entries.length) throw new Error('本地没有任何数据可同步');
+
+                // 按角色上传：只覆盖选中的这几张卡，云端其它角色的聊天必须原样保留。
+                // 直接整包替换会让没选的卡在云端消失（恢复时那几张就没聊天记录了）。
+                if (picked) {
+                    try {
+                        const rowNow = await fetchCloudRow();
+                        const remoteGroup = cloudGroupsOf(rowNow)[group];
+                        if (remoteGroup) {
+                            const remoteSnap = await openEnvelope(remoteGroup);
+                            const keepKeys = new Set(
+                                (remoteSnap.entries || [])
+                                    .filter((entry) => {
+                                        const id = String(entry?.id || '');
+                                        const owner = id.split('::')[0];
+                                        // 保留：不属于任何选中角色的条目
+                                        return !picked.some((uuid) => id === uuid || owner === uuid
+                                            || id.startsWith(uuid + '::'));
+                                    })
+                                    .map((entry) => (entry?.name || '') + '|' + (entry?.id || ''))
+                            );
+                            const merged = (remoteSnap.entries || []).filter((entry) =>
+                                keepKeys.has((entry?.name || '') + '|' + (entry?.id || '')));
+                            // characters 列表重建：远端里没被选中的卡 + 本次选中的卡
+                            const localChars = (snapshot.entries.find((e) => e.name === 'characters' && !e.id)?.value) || [];
+                            const remoteChars = (remoteSnap.entries.find((e) => e.name === 'characters' && !e.id)?.value) || [];
+                            const mergedChars = [
+                                ...remoteChars.filter((c) => c && !picked.includes(c.uuid)),
+                                ...localChars
+                            ];
+                            snapshot = {
+                                ...snapshot,
+                                owners: [...new Set([...(remoteSnap.owners || []),
+                                    ...(snapshot.owners || [])])],
+                                entries: [
+                                    ...merged.filter((e) => !(e.name === 'characters' && !e.id)),
+                                    ...snapshot.entries
+                                ]
+                            };
+                            // 用重建后的 characters 覆盖掉本次快照里的那份
+                            const idx = snapshot.entries.findIndex((e) => e.name === 'characters' && !e.id);
+                            if (idx >= 0) snapshot.entries[idx] = { name: 'characters', id: null, value: mergedChars };
+                            else snapshot.entries.unshift({ name: 'characters', id: null, value: mergedChars });
+                        }
+                    } catch (error) {
+                        // 云端读不出来（首次上传 / 解密失败）就按全量传，但要让用户知道为什么
+                        if (!silent) setMessage('info', '云端还没有这一包或无法读取，本次按完整上传处理：' + (error?.message || ''));
+                    }
+                }
                 const envelope = await buildEnvelope(snapshot);
                 envelope.device = state.deviceName;
                 envelope.group = group;
