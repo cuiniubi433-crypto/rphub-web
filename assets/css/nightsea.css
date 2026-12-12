@@ -66,3 +66,14 @@ html[data-app-theme=dark] .chat-view-root{--mc-bg:var(--page)}.mojan-copilot-hea
 @media(max-width:840px){.nightsea-lounge .chat-ambient{background:linear-gradient(0deg,#05162b 0%,#06182bde 24%,#06182b00 56%),url('../art/nightsea.webp') center top / auto 90% no-repeat #08192b}.nightsea-landing{align-items:flex-end;padding:60px 7vw max(92px,12dvh);min-height:100%}.sea-prologue h1{font-size:clamp(39px,11vw,58px);margin:12px 0}.sea-prologue h1 br{display:block}.sea-prologue p{font-size:13px;letter-spacing:0}.sea-links{margin-top:24px;gap:9px}.sea-links button{padding:13px 16px;font-size:13px}.sea-links span{margin-left:10px}.sea-signature{font-size:9px;right:7vw}.sea-tools .island-button{width:40px;height:40px}.input-area-mobile .input-island{padding:4px 7px}.management-view .settings-card{border-radius:16px}.nightsea-lounge .sea-mast{padding-top:3px}}
 @media(max-height:540px){.nightsea-landing{padding:74px 6vw 30px}.sea-prologue h1{font-size:32px;margin:6px 0}.sea-signature{display:none}.sea-links{margin-top:12px}.sea-ticket-art{height:68px}}
 @media(prefers-reduced-motion:no-preference){.sea-prologue{animation:sea-arrive .7s ease-out both}.sea-kicker:before{content:'✦';animation:sea-light 4s ease-in-out infinite}@keyframes sea-arrive{from{opacity:0;transform:translateY(10px)}}@keyframes sea-light{50%{opacity:.42}}}
+
+/* 渲染失败兜底面板：任何情况下都不会只剩一张空白纸。 */
+#rphub-fatal{position:fixed;inset:auto 0 0 0;z-index:2147483000;margin:0 auto;max-width:min(560px,calc(100vw - 24px));bottom:max(16px,env(safe-area-inset-bottom));padding:16px 18px;border:1px solid #b5773066;border-radius:8px 22px;background:#fffdf8;color:#142f44;box-shadow:0 24px 60px -20px #0b203788;font:14px/1.7 var(--font-sans)}
+#rphub-fatal h2{margin:0 0 4px;font:700 17px/1.5 var(--font-serif)}
+#rphub-fatal p{margin:0 0 8px;color:#576c77;font-size:12.5px}
+#rphub-fatal pre{margin:0 0 10px;max-height:120px;overflow:auto;padding:8px 10px;border-radius:8px;background:#f2efe6;color:#7a3b2e;font:11px/1.6 var(--font-mono);white-space:pre-wrap}
+#rphub-fatal .actions{display:flex;gap:8px}
+#rphub-fatal button{flex:1;padding:9px 12px;border:1px solid #142f44;border-radius:9px;background:#142f44;color:#f9e2b4;font-weight:600;font-size:12.5px}
+#rphub-fatal button[data-act=sr]{background:#fffdf8;color:#142f44}
+:root[data-app-theme=dark] #rphub-fatal{background:#122738;color:#f7edd6;border-color:#efbd7e55}
+:root[data-app-theme=dark] #rphub-fatal pre{background:#0d2033;color:#f0a992}

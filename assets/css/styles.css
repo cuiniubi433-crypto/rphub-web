@@ -226,11 +226,13 @@ html:-webkit-full-screen #app .app-main {
    Shared motion
    ========================================================================== */
 
-@keyframes view-in { from { opacity: 0; transform: translate3d(0, 10px, 0); } }
+/* 入场只动位移，不动透明度：动画被节流或没跑完时，内容也不能停在透明状态。 */
+@keyframes view-in { from { transform: translate3d(0, 10px, 0); } }
 
-/* Management pages enter softly; backwards fill leaves no transform behind once done.
-   The chat view shows at once so its background never flashes the bare canvas. */
-.management-view { animation: view-in var(--dur-4) var(--ease-out) backwards; }
+/* Management pages enter softly; the motion can stall on throttled phones
+   without ever hiding the page itself. The chat view shows at once so its
+   background never flashes the bare canvas. */
+.management-view { animation: view-in var(--dur-4) var(--ease-out) both; }
 
 .fade-enter-active, .fade-leave-active { transition: opacity var(--dur-3) var(--ease-out); }
 .fade-enter-from, .fade-leave-to { opacity: 0; }

@@ -13740,4 +13740,27 @@ const app = createApp({
 // 公共弹窗部件需要全局注册，供其他弹窗组件内部直接复用。
 app.component('ModalShell', ModalShell);
 app.component('ModalHeader', ModalHeader);
+
+// 兜底：渲染/生命周期抛错时，Vue 会卸载整棵子树留下空白页。这里留住可读的现场，
+// 并给一个不用清数据的恢复入口，避免「点一下就黑屏」且看不到任何原因。
+const showFatal = (error) => {
+    const detail = String(error?.stack || error?.message || error || '未知错误');
+    try { localStorage.setItem('rphub_last_fatal', JSON.stringify({ at: new Date().toISOString(), detail: detail.slice(0, 4000) })); } catch (_) {}
+    if (document.getElementById('rphub-fatal')) return;
+    const box = document.createElement('div');
+    box.id = 'rphub-fatal';
+    box.setAttribute('role', 'alert');
+    box.innerHTML = '<h2>页面渲染中断了</h2><p>不是你的数据坏了：聊天记录和角色卡都还在本机。</p><pre></pre><div class="actions"><button type="button" data-act="reload">重新加载</button><button type="button" data-act="sr">刷新并保留</button></div>';
+    box.querySelector('pre').textContent = detail.slice(0, 600);
+    box.querySelector('[data-act="reload"]').onclick = () => location.reload();
+    box.querySelector('[data-act="sr"]').onclick = async () => {
+        try { await navigator.serviceWorker?.getRegistrations?.().then(rs => Promise.all(rs.map(r => r.unregister()))); } catch (_) {}
+        try { const keys = await caches.keys(); await Promise.all(keys.map(k => caches.delete(k))); } catch (_) {}
+        location.reload();
+    };
+    document.body.appendChild(box);
+};
+app.config.errorHandler = (error) => { console.error('[RPHub]', error); showFatal(error); };
+window.addEventListener('unhandledrejection', (event) => { console.error('[RPHub:rejection]', event.reason); });
+window.addEventListener('error', (event) => { if (event?.error) showFatal(event.error); });
 app.mount('#app');
