@@ -7,8 +7,13 @@
  --c-canvas:var(--paper);--c-surface:var(--page);--c-text:var(--ink);--c-text-2:var(--ink);--c-text-3:var(--sub);--c-text-4:var(--sub);--c-border:var(--line);--c-border-soft:var(--line);--c-accent-text:var(--sea);--shadow-2:var(--shadow);--shadow-3:var(--shadow);
 }
 :root[data-app-theme=dark]{--paper:#091827;--page:#122738;--ink:#f7edd6;--line:#9cc5cf30;--sub:#aac2ca;--tint:#1d3849;--sea:#89d9dc;--gold:#efbd7e;--surface:18 39 56;--gray-50:11 28 43;--gray-100:21 44 61;--gray-200:36 63 80;--gray-300:68 99 113;--gray-400:144 172 185;--gray-500:170 194 202;--gray-600:189 205 209;--gray-700:211 221 220;--gray-800:234 233 218;--gray-900:249 243 224;--primary-50:19 48 64;--primary-100:23 59 74;--primary-200:39 84 101;--primary-300:78 145 161;--primary-400:119 190 202;--primary-500:71 160 179;--primary-600:54 134 157;--primary-700:148 219 228;--primary-800:172 232 237;--primary-900:207 246 246}
-:where(button,input,select,textarea):focus-visible{outline:2px solid var(--gold);outline-offset:3px}
-body .app-main,.chat-view-root{background:var(--paper);color:var(--ink)}
+:where(button,input,select,textarea):focus-visible{outline:2px solid var(--gold,#b57730);outline-offset:3px}
+/* 显式画布：部分 Android WebView 在 color-scheme 切换时会把透明 html 画成黑色。 */
+html{background:#f5f2e9;color-scheme:light}
+html[data-app-theme=dark]{background:#091827;color-scheme:dark}
+body{background:var(--paper,#f5f2e9);color:var(--ink,#142f44)}
+#app{background:inherit}
+body .app-main,.chat-view-root{background:var(--paper,#f5f2e9);color:var(--ink,#142f44)}
 /* Opening spread */
 .nightsea-lounge .chat-ambient{padding:0!important;background:linear-gradient(90deg,#041224f0,transparent 58%),linear-gradient(0deg,#031224a8,transparent 35%),url('../art/nightsea.webp') center / cover #091c30}
 .nightsea-lounge .input-area-mobile,.nightsea-lounge .chat-header-button--danger{display:none!important}
@@ -27,7 +32,9 @@ body .app-main,.chat-view-root{background:var(--paper);color:var(--ink)}
 .sea-ticket-art{height:clamp(88px,18vh,170px);margin:-24px -24px 20px;background:linear-gradient(transparent 55%,#04182dc9),url('../art/nightsea.webp') center 37% / cover;display:flex;align-items:flex-end;padding:12px 24px}
 .sea-ticket-title{font:700 26px/1.5 var(--font-serif);color:var(--ink)}.sea-ticket-sub{color:var(--sub);font-size:13px;margin:6px 0 18px}.sea-ticket>div:last-child{background:var(--page);border-top:1px dashed var(--line)}.sea-ticket>div:last-child button{background:var(--navy);color:var(--foam);width:100%;margin:0}.sea-ticket textarea{max-height:110px}
 /* Reading desk */
-.nightsea-reading .chat-ambient,.management-view{background:radial-gradient(ellipse at 92% 3%,var(--tint),transparent 52%),repeating-linear-gradient(0deg,transparent 0 35px,var(--line) 36px),var(--paper)}
+.nightsea-reading .chat-ambient,.management-view{background:radial-gradient(ellipse at 92% 3%,var(--tint,#e1edf0),transparent 52%),repeating-linear-gradient(0deg,transparent 0 35px,var(--line,#193f501f) 36px),var(--paper,#f5f2e9)}
+/* 管理页（含设置）始终有实底，避免底板透明时看到黑画布。 */
+.management-view{min-height:100%;color:var(--ink,#142f44)}
 .nightsea-reading .chat-stage-pane>.overflow-y-auto{padding-top:78px;scroll-padding-top:78px}.nightsea-reading .char-bg-blur{filter:blur(8px) saturate(.72) brightness(.69)}
 .nightsea-reading .msg-bubble-glass{background:var(--page);color:var(--ink);border:1px solid var(--line);border-radius:4px 21px 21px 21px;box-shadow:var(--shadow);backdrop-filter:none}
 .nightsea-reading .msg-bubble--self{background:var(--tint);border-radius:21px 4px 21px 21px;border-color:var(--line)}
@@ -47,11 +54,11 @@ body .app-main,.chat-view-root{background:var(--paper);color:var(--ink)}
 .character-management-header{padding:16px 12px;border-bottom:1px solid var(--line)}.character-management-header .management-page-heading h2{color:var(--ink);font-size:22px}.management-view .char-grid-item{border-radius:5px 19px 5px 19px;border:1px solid var(--line);box-shadow:var(--shadow)}.char-grid-item .character-card-actions button{background:#0b2136a3;border-color:#f5deb266;color:#fff7e5}
 .sea-library-empty{padding:5vh 12px}.sea-library-empty>div:first-child{width:min(100%,440px);height:clamp(120px,25vh,240px);background:url('../art/nightsea.webp') center 39% / cover;border-radius:50% 50% 8px 8px / 28% 28% 8px 8px;box-shadow:var(--shadow)}.sea-library-empty>div:first-child svg{display:none}.sea-library-empty h3{font:700 26px var(--font-serif)}
 /* Settings, tools, memory, editors and shared dialogs */
-.management-view .settings-card,.management-view .management-card,.management-view .settings-panel,.management-view .settings-section,.management-view .bg-white.rounded-xl,.management-view .bg-white.rounded-2xl{background:var(--page);color:var(--ink);border:1px solid var(--line);border-radius:6px 20px;box-shadow:var(--shadow)}
+.management-view .settings-card,.management-view .management-card,.management-view .settings-panel,.management-view .settings-section,.management-view .bg-white.rounded-xl,.management-view .bg-white.rounded-2xl{background:var(--page,#fffdf8);color:var(--ink,#142f44);border:1px solid var(--line,#193f501f);border-radius:6px 20px;box-shadow:var(--shadow,0 18px 44px -27px #0e2c4466)}
 .settings-card .settings-card__header{background:transparent;border-bottom:1px dashed var(--line)}.settings-card .settings-card__title::before,.settings-card__header>h3::before{content:'✦';color:var(--gold);margin-right:10px;font:16px serif}
 :is(.management-view,.app-modal-overlay,.chat-quick-panel,.mojan-form) :is(input:not([type]),input[type=text],input[type=search],input[type=url],input[type=password],input[type=number],textarea,select,.settings-control){background-color:var(--paper);border:1px solid var(--line);border-radius:9px;color:var(--ink);box-shadow:none;accent-color:var(--sea)}
 :is(.management-view,.app-modal-overlay) :is(input,select,textarea):focus{border-color:var(--sea);outline:2px solid var(--tint)}.management-view :is(.settings-action,.settings-create-button,.app-nav-trigger){border-radius:10px}.segmented-switch{background:var(--paper);border:1px solid var(--line);border-radius:10px}.segmented-switch__indicator{background:var(--page);border-radius:7px}
-.app-modal-overlay{background-color:#06192c80;backdrop-filter:blur(6px)}.app-modal-overlay>:is(.bg-white,.app-modal-panel){background:var(--page);border:1px solid var(--line);box-shadow:0 32px 70px #03142766;border-radius:7px 24px}.app-modal-overlay h3{font-family:var(--font-serif)}
+.app-modal-overlay{background-color:#06192c80;backdrop-filter:blur(6px)}.app-modal-overlay>:is(.bg-white,.app-modal-panel){background:var(--page,#fffdf8);border:1px solid var(--line,#193f501f);box-shadow:0 32px 70px #03142766;border-radius:7px 24px}.app-modal-overlay h3{font-family:var(--font-serif)}
 :where(.management-view,.app-modal-overlay,.mojan-copilot-pane) :is(input[type=checkbox],input[type=range],input[type=radio]){accent-color:var(--sea)}
 /* Copilot keeps the original geometry and control order. */
 html[data-app-theme] .chat-view-root{--mc-accent:var(--sea);--mc-accent-soft:var(--tint);--mc-surface:var(--paper);--mc-surface-2:var(--tint);--mc-border:var(--line);--mc-text:var(--ink);--mc-muted:var(--sub);--mc-user-bg:#145872}
