@@ -840,22 +840,18 @@
         },
         emits: ['update:name', 'update:description', 'update:person', 'save'],
         template: `
-            <modal-shell :show="show" overlay-class="z-[70] p-4"
-                panel-class="bg-white rounded-xl border border-gray-200 w-full max-w-md max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden shadow-2xl transform transition-all scale-100">
+            <modal-shell :show="show" overlay-class="sea-welcome z-[70] p-4"
+                panel-class="sea-ticket bg-white rounded-xl border border-gray-200 w-full max-w-md max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden shadow-2xl transform transition-all scale-100">
                     <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-6 custom-scrollbar">
-                        <div class="flex items-center justify-center w-12 h-12 rounded-full bg-primary-100 text-primary-600 mb-4 mx-auto">
-                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path>
-                            </svg>
-                        </div>
-                        <h3 class="text-xl font-bold text-gray-900 mb-2 text-center">欢迎使用 RP Hub</h3>
-                        <p class="text-sm text-gray-500 mb-6 text-center">为了获得更好的沉浸式体验，请先进行个性化设置。</p>
+                        <header class="sea-ticket-art"><span>RP HUB　 /　 夜航书房</span></header>
+                        <h3 class="sea-ticket-title">如何称呼你？</h3>
+                        <p class="sea-ticket-sub">选好叙事视角，故事就从这里开始。</p>
                         <div class="space-y-4">
                             <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">您的称呼 <span class="text-red-500">*</span></label>
+                                <label for="voyage-name" class="block text-sm font-medium text-gray-700 mb-1">您的称呼 <span class="text-red-500">*</span></label>
                                 <input :value="name" @input="$emit('update:name', $event.target.value)" type="text"
                                     class="w-full bg-gray-50/60 border border-gray-300 rounded-lg px-4 py-2 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none transition-all"
-                                    placeholder="角色对您的称呼">
+                                    id="voyage-name" placeholder="角色对您的称呼">
                             </div>
                             <div>
                                 <label class="block text-sm font-medium text-gray-700 mb-2">旁白叙事视角</label>
@@ -868,7 +864,7 @@
                             </div>
                             <div>
                                 <label class="block text-sm font-medium text-gray-700 mb-1">详细设定 (可选)</label>
-                                <textarea :value="description" @input="$emit('update:description', $event.target.value)" rows="6"
+                                <textarea :value="description" @input="$emit('update:description', $event.target.value)" rows="3"
                                     class="w-full bg-gray-50/60 border border-gray-300 rounded-lg px-4 py-2 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none transition-all resize-y"
                                     placeholder="例如：您的外貌、性格、人设等..."></textarea>
                             </div>

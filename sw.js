@@ -1,12 +1,12 @@
 // RP Hub 资源缓存。部署时把 BUILD 改成和 index.html 的 rphub-build 一致的值。
 // 只处理本站的 assets/ 与页面导航；接口、生图、云同步一律不缓存。
-const BUILD = '2026-12-12.1';
+const BUILD = '2026-12-12.2';
 const CACHE_NAME = `rphub-${BUILD}`;
 // 兼容 GitHub Pages 项目站点：sw.js 在 /仓库名/ 下，资源路径带仓库前缀。
 // 旧写法 /^\/assets\// 只匹配域名根目录，部署到子路径时缓存永远不命中。
 const SCOPE_PATH = self.location.pathname.replace(/\/sw\.js(?:\?.*)?$/, '/');
 // assets 与内置墨匠工坊（mojan/）都要缓存，否则离线时 iframe 里的子资源全是 404。
-const ASSET_PATTERN = new RegExp(`^${SCOPE_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:assets/(?:js|css|vendor)|mojan)/`);
+const ASSET_PATTERN = new RegExp(`^${SCOPE_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:assets/(?:js|css|vendor|art)|mojan)/`);
 
 self.addEventListener('install', () => {
     self.skipWaiting();

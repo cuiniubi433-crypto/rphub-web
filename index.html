@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-12.1">
+    <meta name="rphub-build" content="2026-12-12.2">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -51,7 +51,7 @@
         + '<link rel="stylesheet" href="assets/css/styles.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
         + '<link rel="stylesheet" href="assets/css/visual-refresh.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
         + '<link rel="stylesheet" href="assets/css/play-edit.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
-        + '<link rel="stylesheet" href="assets/css/rebrand.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">');</script>
+        + '<link rel="stylesheet" href="assets/css/nightsea.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">');</script>
     <script defer src="assets/js/tailwind-theme.js?v=2026-11-22.1"></script>
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
@@ -133,7 +133,7 @@
 
 
             <!-- Chat View -->
-            <div v-show="currentView === 'chat'" :class="['chat-view-root flex flex-row h-full relative', { 'is-copilot-resizing': copilot.resizing }]">
+            <div v-show="currentView === 'chat'" :class="['chat-view-root flex flex-row h-full relative', { 'is-copilot-resizing': copilot.resizing, 'nightsea-lounge': !currentCharacter, 'nightsea-reading': !!currentCharacter }]">
                 <div class="chat-stage-pane flex-1 flex flex-col h-full min-w-0 relative overflow-hidden">
 
                 <!-- Character Background Layer -->
@@ -314,7 +314,7 @@
                 </transition>
 
                 <!-- Chat Header -->
-                <div class="absolute top-0 left-0 right-0 z-10 pointer-events-none">
+                <div class="sea-mast absolute top-0 left-0 right-0 z-10 pointer-events-none">
                     <div class="chat-header-scrim"></div>
                     <!-- 实际内容容器 -->
                     <div class="relative h-12 flex items-center justify-between px-4 pointer-events-auto">
@@ -340,7 +340,7 @@
                                     </svg>
                                 </button>
                             </div>
-                            <div v-else class="text-white/60 italic drop-shadow-sm">未选择角色卡</div>
+                            <div v-else class="sea-wordmark">RP HUB <span> / 夜航书房</span></div>
                         </div>
                         <div class="flex items-center gap-0">
                             <button @click="toggleChatFullscreen" class="chat-header-button"
@@ -378,16 +378,17 @@
                     @scroll="handleChatScroll"
                     class="flex-1 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-14 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : ''">
-                    <div v-if="!currentCharacter" class="chat-empty">
-                        <div class="chat-empty__icon">
-                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                    d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z">
-                                </path>
-                            </svg>
+                    <div v-if="!currentCharacter" class="nightsea-landing">
+                        <div class="sea-prologue">
+                            <div class="sea-kicker">PROLOGUE <i></i> 序章</div>
+                            <h1>今夜，<br>与谁相遇<span>？</span></h1>
+                            <p>灯塔亮了，远方有人在等你的第一句话。</p>
+                            <div class="sea-links">
+                                <button @click="currentView = 'characters'">打开角色库 <span>→</span></button>
+                                <button @click="createNewCharacter()">＋ 创建角色</button>
+                            </div>
                         </div>
-                        <p class="chat-empty__title">请先选择或创建一个角色卡</p>
-                        <button @click="currentView = 'characters'" class="modal-primary-button">前往角色管理</button>
+                        <div class="sea-signature" aria-hidden="true">✧　夜 航 书 房　 /　 N° 01</div>
                     </div>
                     <div v-else-if="chatHistory.length === 0" class="chat-empty">
                         <img :src="currentCharacterAvatar" class="chat-empty__avatar" alt="">
@@ -1293,11 +1294,11 @@
                         </div>
                         <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
                             @blur="handleChatInputBlur" enterkeyhint="enter"
-                            :placeholder="'输入消息...'"
+                            :placeholder="'写下你的回应…'"
                             class="island-input chat-input-scrollbar"
                             rows="1" ref="inputBox"></textarea>
                         <div class="island-toolbar">
-                            <div class="flex items-center gap-0.5">
+                            <div class="sea-tools flex items-center gap-0.5">
                                 <!-- Send Image Button -->
                                 <button type="button" @click="requestChatImageSelection($refs.chatImageInput)"
                                     :disabled="isConversationBusy" class="island-button"
@@ -1812,7 +1813,7 @@
 
                 <!-- Empty State -->
                 <div v-if="filteredCharacters.length === 0"
-                    class="flex flex-col items-center justify-center py-32 text-center animate-fade-in">
+                    class="sea-library-empty flex flex-col items-center justify-center py-32 text-center animate-fade-in">
                     <div class="w-24 h-24 bg-gray-100 rounded-full flex items-center justify-center mb-6 text-gray-300">
                         <svg class="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
@@ -1820,8 +1821,8 @@
                             </path>
                         </svg>
                     </div>
-                    <h3 class="text-xl font-bold text-gray-800 mb-2">未找到匹配的角色卡</h3>
-                    <p class="text-gray-500 max-w-xs mx-auto mb-6">尝试更换检索关键词，或者创作一个属于你的角色卡！</p>
+                    <h3 class="text-xl font-bold text-gray-800 mb-2">{{ characterSearchQuery ? '没有找到这位角色' : '书架还空着' }}</h3>
+                    <p class="text-gray-500 max-w-xs mx-auto mb-6">{{ characterSearchQuery ? '换个名字，再找一次。' : '写下名字和开场白，让第一个故事启航。' }}</p>
                     <div class="flex flex-col md:flex-row gap-3 justify-center">
                         <button v-if="characterSearchQuery" @click="characterSearchQuery = ''"
                             class="px-6 py-2.5 bg-gray-100 text-gray-700 rounded-xl font-bold hover:bg-gray-200 transition-colors">
@@ -1919,7 +1920,7 @@
                                 <p class="text-xs text-gray-500 mt-1">坚果云等网盘，不依赖平台账号；上传的是加密快照。</p>
                             </div>
                         </div>
-                        <div class="space-y-2">
+                        <div class="settings-card__body space-y-2">
                             <input v-model="cloudSync.davUrl" class="settings-control text-sm" placeholder="https://dav.jianguoyun.com/dav/">
                             <input v-model="cloudSync.davUser" class="settings-control text-sm" placeholder="账号（邮箱）" autocomplete="off">
                             <input v-model="cloudSync.davPass" type="text" class="settings-control text-sm" placeholder="应用密码（明文显示，方便确认没丢）" autocomplete="off" autocapitalize="off" spellcheck="false">
