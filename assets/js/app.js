@@ -13294,6 +13294,8 @@ const app = createApp({
             cloudSyncUploadGroup: (group) => Promise.resolve(window.RPHubCloudSync?.uploadGroup(group)).catch(() => { }),
             // 按角色卡上传：只提交选中的卡，未选中的不会进入这次快照
             cloudUploadCharacters: computed(() => (Array.isArray(characters.value) ? characters.value.filter(c => c && c.uuid) : [])),
+            // 模板里的「只上传某几张卡」直接读写这个数组；漏导出会让整页渲染中断。
+            cloudUploadPicked,
             cloudSyncUploadPickedCharacters: async () => {
                 const picked = Array.isArray(cloudUploadPicked.value) ? cloudUploadPicked.value.slice() : [];
                 if (!picked.length) { showToast('先勾选要上传的角色卡', 'info'); return; }
