@@ -22,17 +22,17 @@
             frameDetectionCache.clear();
         };
 
-        const applyDisplayRegex = (text, role, skipRegex) => {
+        const applyDisplayRegex = (text, role, skipRegex, epoch) => {
             const replaced = replaceUserPlaceholder(text);
-            return skipRegex ? replaced : processRegex(replaced, { isDisplay: true, role });
+            return skipRegex ? replaced : processRegex(replaced, { isDisplay: true, role, scripts: epoch?.scripts });
         };
 
-        const contentUsesHtmlFrame = (text, role = 'assistant', skipRegex = false) => {
+        const contentUsesHtmlFrame = (text, role = 'assistant', skipRegex = false, epoch = null) => {
             if (!text) return false;
-            const cacheKey = `${role}_${skipRegex}_${text}`;
+            const cacheKey = `${role}_${skipRegex}_${epoch?.id || 0}_${text}`;
             if (frameDetectionCache.has(cacheKey)) return frameDetectionCache.get(cacheKey);
 
-            const trimmed = applyDisplayRegex(text, role, skipRegex).trim();
+            const trimmed = applyDisplayRegex(text, role, skipRegex, epoch).trim();
             let usesFrame = false;
             const codeFencePattern = /```([^\n`]*)\n?([\s\S]*?)```/g;
             let codeMatch;
@@ -204,16 +204,16 @@
         const protectCitations = text => text.replace(/\[M(\d{1,6})\]/g, '\uE000M$1\uE001');
         const restoreCitations = text => text.replace(/\uE000M(\d{1,6})\uE001/g, '[M$1]');
 
-        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true) => {
+        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true, isStreaming = false, epoch = null) => {
             if (!text) return '';
             // 记忆的轮次会随删改楼层变化，带引用的回复按当前对照表缓存，轮次变了角标跟着更新。
             const citationVersion = role === 'assistant' && text.includes('[M') ? getMemoryCitationVersion() : '';
-            const cacheKey = `${role}_${skipRegex}_${allowHtml}_${citationVersion}_${text}`;
+            const cacheKey = `${role}_${skipRegex}_${allowHtml}_${epoch?.id || 0}_${citationVersion}_${text}`;
             if (renderedCache.has(cacheKey)) return renderedCache.get(cacheKey);
 
             let processed = role === 'assistant'
-                ? restoreCitations(applyDisplayRegex(protectCitations(text), role, skipRegex))
-                : applyDisplayRegex(text, role, skipRegex);
+                ? restoreCitations(applyDisplayRegex(protectCitations(text), role, skipRegex, epoch))
+                : applyDisplayRegex(text, role, skipRegex, epoch);
             if (!allowHtml) {
                 const html = DOMPurify.sanitize(marked.parse(processed, { renderer: markdownOnlyRenderer }));
                 return cacheValue(renderedCache, cacheKey, decorateHtml(html, role));

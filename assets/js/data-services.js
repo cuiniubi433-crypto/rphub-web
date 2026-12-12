@@ -186,6 +186,26 @@
         isDatabaseClosingError,
         readStorageKeys,
         setScopedStoredValue: (name, id, value, options = {}) => dbSet(scopedStorageKey(name, id), value, options),
+        async savePlayEdit(uuid, branches, cards) {
+            if (writesPaused) throw new Error('数据恢复期间暂停保存');
+            const db = await initDB();
+            const state = cloneForStorage(branches);
+            const library = cards && cloneForStorage(cards);
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction(['store'], 'readwrite');
+                tx.oncomplete = resolve;
+                tx.onabort = () => reject(tx.error || new Error('写入已取消'));
+                tx.onerror = () => reject(tx.error || new Error('写入失败'));
+                const store = tx.objectStore('store');
+                try {
+                    store.put(state, scopedStorageKey('branches', uuid));
+                    if (library) store.put(library, storageKey('characters'));
+                } catch (error) {
+                    tx.abort();
+                    reject(error);
+                }
+            });
+        },
         setWritesPaused: (paused) => { writesPaused = paused; },
         setStoredValue: (name, value, options = {}) => dbSet(storageKey(name), value, options),
         unwrapForStorage
@@ -1069,6 +1089,10 @@
                 : String(branch?.name || fallbackName).trim().replace(/^路线(?=\s*\d+$)/, '分支');
             return {
                 id,
+                playPatch: branch.playPatch || null,
+                baseCardVersion: branch.baseCardVersion,
+                playTriggers: Array.isArray(branch.playTriggers) ? branch.playTriggers : [],
+                displayVersions: Array.isArray(branch.displayVersions) ? branch.displayVersions : [],
                 name: name.slice(0, 30),
                 parentId: id === STORY_BRANCH_MAIN_ID ? null : String(branch?.parentId || STORY_BRANCH_MAIN_ID),
                 createdAt: Number(branch?.createdAt) || Date.now(),

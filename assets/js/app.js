@@ -525,7 +525,7 @@ const app = createApp({
             .replace(/\{\{\s*user\s*\}\}/gi, () => String(user.name || '').trim());
         const buildUserInfoPrompt = () => BUILTIN_PROMPTS.buildUserInfoPrompt(user);
         const getCurrentCharacterPrompt = () => {
-            const character = currentCharacter.value;
+            const character = pe.effectiveFields(currentCharacter.value, patch.value);
             // 关闭开关时退回旧行为（只发 Name + Personality），避免个别卡片两字段重复注入
             if (!character || settings.injectCharacterDescription !== false) {
                 return BUILTIN_PROMPTS.buildCharacterPrompt(character);
@@ -2121,6 +2121,8 @@ const app = createApp({
         const storyBranchNameDraft = ref('');
         const storyBranches = ref([]);
         const activeStoryBranchId = ref('main');
+        const pe = window.MyRPPlayEdit;
+        const patch = computed(() => storyBranches.value.find(branch => branch.id === activeStoryBranchId.value)?.playPatch || null);
         const storyBranchSwitching = ref(false);
         const selectedStoryBranchId = ref('main');
         const storyRouteMapDragging = ref(false);
@@ -3432,7 +3434,21 @@ const app = createApp({
         ].map((template, index) => ({ template, index }))
             .sort((a, b) => (Number(b.template.order) || 0) - (Number(a.template.order) || 0) || a.index - b.index)
             .map(item => item.template));
-        const activeUiTemplates = computed(() => currentUiTemplates.value.filter(t => t.enabled !== false));
+        const activeUiTemplates = computed(() => {
+            const overrides = patch.value?.changes?.uiTemplates;
+            const hasOverride = overrides && (Object.keys(overrides.overrides || {}).length > 0 || (overrides.added || []).length > 0);
+            if (!hasOverride) return currentUiTemplates.value.filter(t => t.enabled !== false);
+            // 试改模板的运行态由补丁原对象持有，避免规范化视图副本在切分支后丢变量。
+            const effective = pe.rows(currentCharacter.value, patch.value, 'uiTemplates')
+                .filter(row => row.status !== '已删除')
+                .map(row => overrides.overrides?.['#' + row.id]
+                    || overrides.added?.find(t => String(t.id) === String(row.id))
+                    || ensureCurrentUiTemplates().find(t => String(t.id) === String(row.id))
+                    || row.entry);
+            return [...ensureGlobalUiTemplates(), ...effective].map((template, index) => ({ template, index }))
+                .sort((a, b) => (Number(b.template.order) || 0) - (Number(a.template.order) || 0) || a.index - b.index)
+                .map(item => item.template).filter(t => t.enabled !== false);
+        });
         const isUiTemplateAnalysisEnabled = () => settings.uiTemplateEnabled
             && settings.uiTemplateMainModelAnalysis
             && activeUiTemplates.value.length > 0;
@@ -4578,123 +4594,11 @@ const app = createApp({
             spotImage.open(messageIndex, { selectedText, content: message.content });
             if (!spotImageState.paragraphs.length) showToast('这条回复没有可插入的段落', 'warning');
         };
-        // ── 副驾：完整墨匠引擎（原生挂载，非 iframe）──
-        // 走 RPHubMojanNative：Shadow DOM 内跑 APK 原版 workbench + agent-ui，
-        // 50 个工程动作全在，不经我重写。这里只负责宿主契约与热回写。
-        const copilotOpen = ref(false);
-        const copilotBusy = ref(false);
-        const currentScopeId = () => {
-            const char = currentCharacter.value;
-            if (!char) return '';
-            const branchId = activeStoryBranchId?.value || 'main';
-            return char.uuid ? `${char.uuid}::${branchId}` : '';
-        };
-        // 副驾要的卡是 chara_card_v3 形状；从当前角色现场组装，不复制一份真相。
-        const copilotCard = () => {
-            const char = currentCharacter.value;
-            if (!char) return null;
-            return {
-                spec: 'chara_card_v3', spec_version: '3.0',
-                data: {
-                    name: char.name || '',
-                    description: char.description || '',
-                    personality: char.personality || '',
-                    scenario: char.scenario || '',
-                    creator_notes: char.creator_notes || '',
-                    first_mes: char.first_mes || '',
-                    mes_example: char.mes_example || '',
-                    alternate_greetings: Array.isArray(char.alternateGreetings) ? char.alternateGreetings : [],
-                    tags: Array.isArray(char.tags) ? char.tags : [],
-                    character_book: { entries: Array.isArray(char.worldInfo) ? char.worldInfo : [] },
-                    extensions: { regex_scripts: Array.isArray(char.regexScripts) ? char.regexScripts : [] },
-                    uiTemplates: Array.isArray(char.uiTemplates) ? char.uiTemplates : []
-                }
-            };
-        };
-
-        // 副驾提交 → 写回角色 → 当前楼层立即刷新。
-        // 必须校验作用域：异步请求回来时用户可能已经换卡，不能写到别人身上。
-        const applyCardFromCopilot = async (nextCard, meta = {}) => {
-            const char = currentCharacter.value;
-            if (!char) throw new Error('当前没有角色卡');
-            const expectedScope = meta.scopeId;
-            if (expectedScope && currentScopeId() !== expectedScope) {
-                throw new Error('角色或分支已切换，这次修改没有写入');
-            }
-            const data = nextCard?.data || {};
-            if (typeof data.name === 'string') char.name = data.name;
-            if (typeof data.description === 'string') char.description = data.description;
-            if (typeof data.personality === 'string') char.personality = data.personality;
-            if (typeof data.scenario === 'string') char.scenario = data.scenario;
-            if (typeof data.creator_notes === 'string') char.creator_notes = data.creator_notes;
-            if (typeof data.first_mes === 'string') char.first_mes = data.first_mes;
-            if (typeof data.mes_example === 'string') char.mes_example = data.mes_example;
-            if (Array.isArray(data.alternate_greetings)) char.alternateGreetings = data.alternate_greetings;
-            if (Array.isArray(data.tags)) char.tags = data.tags;
-            if (Array.isArray(data.character_book?.entries)) {
-                char.worldInfo = data.character_book.entries;
-                const globalEntries = JSON.parse(JSON.stringify(globalWorldInfo.value || []))
-                    .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'global' }));
-                const cardEntries = JSON.parse(JSON.stringify(char.worldInfo || []))
-                    .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'character' }))
-                    .filter(entry => entry.scope !== 'global');
-                worldInfo.value = [...globalEntries, ...cardEntries];
-            }
-            if (Array.isArray(data.extensions?.regex_scripts)) {
-                char.regexScripts = data.extensions.regex_scripts;
-                combineRegexScriptsForCharacter(char);
-            }
-            if (Array.isArray(data.uiTemplates)) {
-                char.uiTemplates = data.uiTemplates.map(t => normalizeUiTemplate({ ...t, scope: 'character' }));
-            }
-            // 立即生效：已渲染楼层的 UI 块重挂 + 存盘
-            attachUiTemplateBlocksToLastAssistant();
-            debouncedSaveData({ saveMemories: false });
-        };
-
-        const copilotHost = {
-            getCard: copilotCard,
-            getScopeId: currentScopeId,
-            getApiConfig: () => {
-                const slot = typeof getSlotApiConfig === 'function'
-                    ? getSlotApiConfig(getActiveChatSlotIndex())
-                    : null;
-                return {
-                    apiUrl: slot?.apiUrl || settings.apiUrl || '',
-                    apiKey: slot?.apiKey || settings.apiKey || '',
-                    model: settings.model || ''
-                };
-            },
-            applyCard: applyCardFromCopilot,
-            onClose: () => { copilotOpen.value = false; }
-        };
-
-        const openCopilot = async () => {
-            if (copilotOpen.value) {
-                window.RPHubMojanNative?.getInstance?.()?.show?.();
-                return;
-            }
-            if (!window.RPHubMojanNative) { showToast('副驾模块未加载，请刷新页面', 'error'); return; }
-            if (!currentCharacter.value) { showToast('先选一张角色卡', 'warning'); return; }
-            copilotOpen.value = true;
-            copilotBusy.value = true;
-            showToast('正在加载墨匠副驾…', 'info');
-            try {
-                const inst = await window.RPHubMojanNative.open(copilotHost);
-                inst.show?.();
-                showToast('副驾已就绪', 'success');
-            } catch (error) {
-                copilotOpen.value = false;
-                showToast('副驾加载失败：' + (error?.message || error), 'error', 6000);
-                window.RPHubMojanNative?.getInstance?.()?.hide?.();
-            } finally {
-                copilotBusy.value = false;
-            }
-        };
-        const closeCopilot = () => {
-            window.RPHubMojanNative?.close?.();
-            copilotOpen.value = false;
-        };
+        // 新版原版副驾状态定义在 currentStoryBranch 后；旧入口仅兼容已有按钮绑定。
+        const copilotOpen = computed(() => copilot.open);
+        const copilotBusy = computed(() => copilot.busy || copilot.streaming);
+        const openCopilot = async () => { if (!copilot.open) toggleCopilot(); await nextTick(); };
+        const closeCopilot = () => { stopCopilotGeneration(); copilot.open = false; };
 
         const runSpotImage = async () => {
             try {
@@ -4815,6 +4719,989 @@ const app = createApp({
         const currentStoryBranch = computed(() => (
             storyBranches.value.find(branch => branch.id === activeStoryBranchId.value) || null
         ));
+        // Official MyRP web v1.25.43 copilot host / branch-local play edit.
+        const mergeUiTemplatesPreservingState = (oldTemplates = [], incomingRaw = []) => {
+            const existing = Array.isArray(oldTemplates) ? oldTemplates : [];
+            const incomingList = Array.isArray(incomingRaw) ? incomingRaw : [];
+            const usedOld = new Set();
+
+            const normName = (value) => String(value || '').trim().toLowerCase();
+
+            return incomingList.map(rawEntry => {
+                const nextTpl = normalizeUiTemplate(sanitizeUiTemplateImportEntry({
+                    ...(rawEntry || {}),
+                    scope: 'character'
+                }));
+                const targetName = normName(nextTpl.name);
+                let prevTpl = null;
+                for (let i = 0; i < existing.length; i++) {
+                    if (usedOld.has(i)) continue;
+                    const candidate = existing[i];
+                    if ((targetName && normName(candidate?.name) === targetName) || (nextTpl.id && candidate?.id === nextTpl.id)) {
+                        prevTpl = candidate;
+                        usedOld.add(i);
+                        break;
+                    }
+                }
+                if (!prevTpl) return nextTpl;
+
+                const nextInit = (nextTpl.initialVariableState && typeof nextTpl.initialVariableState === 'object')
+                    ? cloneForStorage(nextTpl.initialVariableState)
+                    : {};
+                const mergedTopState = {
+                    ...nextInit,
+                    ...(prevTpl.variableState && typeof prevTpl.variableState === 'object' ? cloneForStorage(prevTpl.variableState) : {})
+                };
+
+                const mergedRuntimeByChar = {};
+                if (prevTpl.runtimeByCharacter && typeof prevTpl.runtimeByCharacter === 'object') {
+                    Object.entries(prevTpl.runtimeByCharacter).forEach(([scopeKey, rt]) => {
+                        if (!rt || typeof rt !== 'object') return;
+                        mergedRuntimeByChar[scopeKey] = {
+                            variableState: {
+                                ...nextInit,
+                                ...(rt.variableState && typeof rt.variableState === 'object' ? cloneForStorage(rt.variableState) : {})
+                            },
+                            changeLog: Array.isArray(rt.changeLog) ? cloneForStorage(rt.changeLog) : [],
+                            checkpointState: (rt.checkpointState && typeof rt.checkpointState === 'object')
+                                ? cloneForStorage(rt.checkpointState)
+                                : null,
+                            checkpointTurn: Number(rt.checkpointTurn) || 0
+                        };
+                    });
+                }
+
+                return normalizeUiTemplate({
+                    ...nextTpl,
+                    id: prevTpl.id || nextTpl.id,
+                    enabled: prevTpl.enabled !== false,
+                    variableState: mergedTopState,
+                    changeLog: Array.isArray(prevTpl.changeLog) ? cloneForStorage(prevTpl.changeLog) : [],
+                    checkpointState: (prevTpl.checkpointState && typeof prevTpl.checkpointState === 'object')
+                        ? cloneForStorage(prevTpl.checkpointState)
+                        : null,
+                    checkpointTurn: Number(prevTpl.checkpointTurn) || 0,
+                    runtimeByCharacter: mergedRuntimeByChar
+                });
+            });
+        };
+
+        const copilotEngine = window.MyRPMojanCopilot;
+        const COPILOT_WIDTH_KEY = 'myrp_mojan_copilot_width_v1';
+        const readSavedCopilotWidth = () => {
+            try {
+                const n = Number(localStorage.getItem(COPILOT_WIDTH_KEY));
+                return Number.isFinite(n) && n >= 340 && n <= 680 ? n : 420;
+            } catch (_) { return 420; }
+        };
+        const copilot = reactive({
+            open: false,
+            tab: 'chat', // 'chat' | 'triggers' | 'manual' | 'patch'
+            mobileSheet: 'half', // 'half' | 'full' | 'minimized'
+            width: readSavedCopilotWidth(),
+            resizing: false,
+            busy: false,
+            streaming: false,
+            error: '',
+            input: '',
+            modelPref: 'auto', // 'auto' | 'chat' | 'mojan' | explicit model id
+            syncToMojanOnMerge: true,
+            createMojanIfMissing: true,
+            selectedChanges: [],
+            useGlobalRules: true,
+            globalRulesTick: 0,
+            images: [], // pending { id, name, dataUrl }
+            focusedFloor: null, // { index, floor, role, content, triggers }
+            messages: [],
+            manualKind: 'worldInfo',
+            manualSearch: '',
+            draft: null,
+            keys: '',
+            secondaryKeys: ''
+        });
+        let copilotAbortController = null;
+        let copilotSaveTimer = null;
+        let _copilotLoadingScope = '';
+        const copilotScopeKey = () => currentCharacter.value?.uuid ? `${currentCharacter.value.uuid}::${activeStoryBranchId.value || 'main'}` : '';
+
+        const persistCopilotConversationNow = async (scopeKey = copilotScopeKey()) => {
+            clearTimeout(copilotSaveTimer);
+            copilotSaveTimer = null;
+            if (!scopeKey) return;
+            try {
+                const payload = cloneForStorage({
+                    updatedAt: Date.now(),
+                    modelPref: copilot.modelPref,
+                    messages: copilot.messages.slice(-40).map(m => ({
+                        id: m.id,
+                        role: m.role,
+                        content: m.content || '',
+                        reasoning: m.reasoning || '',
+                        images: Array.isArray(m.images) ? m.images.map(im => ({ id: im.id, name: im.name, dataUrl: im.dataUrl })) : [],
+                        steps: Array.isArray(m.steps) ? m.steps : [],
+                        changeCards: Array.isArray(m.changeCards) ? m.changeCards : [],
+                        focusedFloor: m.focusedFloor || null,
+                        modelUsed: m.modelUsed || '',
+                        isError: !!m.isError
+                    }))
+                });
+                if (!getMainDb()) await initDB();
+                await setScopedStoredValue('copilot', scopeKey, payload, { clone: false });
+            } catch (err) {
+                console.warn('Save copilot conversation failed:', err);
+            }
+        };
+
+        const scheduleCopilotSave = () => {
+            const key = copilotScopeKey();
+            if (!key) return;
+            clearTimeout(copilotSaveTimer);
+            copilotSaveTimer = setTimeout(() => persistCopilotConversationNow(key), 250);
+        };
+
+        const restoreCopilotConversationForScope = async () => {
+            clearTimeout(copilotSaveTimer);
+            copilotSaveTimer = null;
+            const key = copilotScopeKey();
+            _copilotLoadingScope = key;
+            if (!key) {
+                copilot.messages = [];
+                copilot.focusedFloor = null;
+                return;
+            }
+            try {
+                if (!getMainDb()) await initDB();
+                const saved = await getScopedStoredValue('copilot', key);
+                if (_copilotLoadingScope !== key) return;
+                if (saved && Array.isArray(saved.messages)) {
+                    copilot.messages = saved.messages.map(m => reactive({
+                        id: m.id || generateUUID(),
+                        role: m.role === 'user' ? 'user' : 'assistant',
+                        content: String(m.content || ''),
+                        reasoning: String(m.reasoning || ''),
+                        images: Array.isArray(m.images) ? m.images : [],
+                        steps: Array.isArray(m.steps) ? m.steps : [],
+                        changeCards: Array.isArray(m.changeCards) ? m.changeCards : [],
+                        focusedFloor: m.focusedFloor || null,
+                        modelUsed: m.modelUsed || '',
+                        isError: !!m.isError,
+                        stepsOpen: false,
+                        reasoningOpen: false
+                    }));
+                    if (saved.modelPref) copilot.modelPref = saved.modelPref;
+                } else {
+                    copilot.messages = [];
+                }
+            } catch (_) {
+                if (_copilotLoadingScope === key) copilot.messages = [];
+            }
+            copilot.focusedFloor = null;
+        };
+
+        const outdatedPatch = computed(() => pe.isStale(currentCharacter.value, patch.value));
+        const editorRows = computed(() => Object.fromEntries(pe.fields.map(kind =>
+            [kind, pe.rows(currentCharacter.value, patch.value, kind)]
+        )));
+        const filteredManualRows = computed(() => {
+            const rows = editorRows.value[copilot.manualKind] || [];
+            const q = String(copilot.manualSearch || '').trim().toLowerCase();
+            if (!q) return rows;
+            return rows.filter(r => {
+                const name = String(r.entry?.comment || r.entry?.name || '').toLowerCase();
+                const keys = Array.isArray(r.entry?.keys) ? r.entry.keys.join(' ').toLowerCase() : '';
+                const body = String(r.entry?.content || r.entry?.regex || '').toLowerCase();
+                return name.includes(q) || keys.includes(q) || body.includes(q);
+            });
+        });
+        const editedRows = computed(() => pe.fields.flatMap(kind => editorRows.value[kind]
+            .filter(row => row.status)
+            .map(row => ({ ...row, kind }))
+        ).concat(Object.keys(patch.value?.changes?.cardFields || {}).map(name => ({
+            kind: 'cardFields',
+            id: name,
+            entry: { name: '人物字段 · ' + name },
+            status: '已改'
+        }))));
+        watch(() => editedRows.value.map(row => row.kind + ':' + String(row.id)), keys => {
+            const valid = new Set(keys);
+            copilot.selectedChanges = copilot.selectedChanges.filter(key => valid.has(key));
+        });
+        const copilotApiSettings = reactive({ base: '', key: '', model: '', modelsText: '' });
+        const copilotApiSaved = ref(false);
+        const copilotApiTick = ref(0);
+        const loadCopilotApiSettings = () => {
+            const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key) || 'null') || fallback; } catch (_) { return fallback; } };
+            const saved = read('lighthouse-studio:member-10001:zaojingtai.settings', null) || read('zaojingtai.settings', {});
+            const models = read('lighthouse-studio:member-10001:zaojingtai.models-cache', null) || read('zaojingtai.models-cache', []);
+            Object.assign(copilotApiSettings, { base: saved.base || '', key: saved.key || '', model: saved.model || '', modelsText: Array.isArray(models) ? models.join('\n') : '' });
+            copilotApiSaved.value = false;
+        };
+        const saveCopilotApiSettings = () => {
+            try {
+                const base = String(copilotApiSettings.base || '').trim();
+                if (base && !/^https?:\/\//i.test(base)) throw new Error('接口地址请填写 http:// 或 https:// 开头的完整地址');
+                const model = String(copilotApiSettings.model || '').trim();
+                const models = [...new Set([model, ...String(copilotApiSettings.modelsText || '').split(/[\n,，]/)].map(s => s.trim()).filter(Boolean))];
+                const read = key => { try { return JSON.parse(localStorage.getItem(key) || '{}'); } catch (_) { return {}; } };
+                const existing = read('lighthouse-studio:member-10001:zaojingtai.settings');
+                const value = { ...read('zaojingtai.settings'), ...existing, base, key: String(copilotApiSettings.key || '').trim(), model };
+                for (const prefix of ['', 'lighthouse-studio:member-10001:']) {
+                    localStorage.setItem(prefix + 'zaojingtai.settings', JSON.stringify(value));
+                    localStorage.setItem(prefix + 'zaojingtai.models-cache', JSON.stringify(models));
+                }
+                localStorage.setItem('myrp_mojan_pinned_model_v1', model);
+                copilotApiSettings.modelsText = models.join('\n');
+                copilotApiSaved.value = true;
+                copilotApiTick.value += 1;
+                copilot.globalRulesTick += 1;
+                showToast('副驾独立接口已保存', 'success');
+                return true;
+            } catch (error) {
+                copilotApiSaved.value = false;
+                showToast('副驾接口保存失败：' + (error?.message || error), 'error');
+                return false;
+            }
+        };
+        const openCopilotApiSettings = async () => {
+            loadCopilotApiSettings();
+            currentView.value = 'settings';
+            await nextTick();
+            document.getElementById('copilot-api-settings')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        };
+        loadCopilotApiSettings();
+        const copilotModelInfo = computed(() => {
+            void copilotApiTick.value;
+            return copilotEngine.resolveModelConfig(settings, availableModels.value, copilot.modelPref);
+        });
+        const copilotGlobalRulesInfo = computed(() => {
+            void copilot.globalRulesTick;
+            return copilotEngine.getGlobalRulesSummary();
+        });
+        const DISMISSED_MOJAN_SIGS_KEY = 'myrp_dismissed_mojan_update_sigs_v1';
+        const loadDismissedMojanSigs = () => {
+            try {
+                const raw = localStorage.getItem(DISMISSED_MOJAN_SIGS_KEY);
+                const parsed = raw ? JSON.parse(raw) : {};
+                return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+            } catch (_) {
+                return {};
+            }
+        };
+        const saveDismissedMojanSigs = (mapObj) => {
+            try { localStorage.setItem(DISMISSED_MOJAN_SIGS_KEY, JSON.stringify(mapObj || {})); } catch (_) {}
+        };
+        const mojanLiveUpdate = ref(null);
+        const mojanHotUpdating = ref(false);
+        const dismissedMojanUpdateSigs = reactive(loadDismissedMojanSigs());
+
+        let mojanUpdateReadEpoch = 0;
+        const checkLinkedMojanProjectUpdate = async () => {
+            const epoch = ++mojanUpdateReadEpoch;
+            const char = currentCharacter.value;
+            const scope = copilotScopeKey();
+            if (!char?.uuid || !pe?.readLinkedMojanProject) {
+                mojanLiveUpdate.value = null;
+                return null;
+            }
+            const linked = await pe.readLinkedMojanProject(char.uuid);
+            if (epoch !== mojanUpdateReadEpoch || char !== currentCharacter.value || scope !== copilotScopeKey()) return null;
+            if (!linked || !linked.signature) {
+                mojanLiveUpdate.value = null;
+                return null;
+            }
+            const curSig = pe.computeCardContentSignature(pe.buildCharCardV2ForMojan(char));
+            if (linked.signature === curSig || dismissedMojanUpdateSigs[char.uuid] === linked.signature) {
+                mojanLiveUpdate.value = null;
+                return null;
+            }
+            const curWi = (Array.isArray(char.worldInfo) ? char.worldInfo : []).filter(e => e && e.scope !== 'global').length;
+            const curRx = (Array.isArray(char.regexScripts) ? char.regexScripts : []).filter(s => s && s.scope !== 'global').length;
+            const parts = [];
+            if (linked.worldbookCount !== curWi) parts.push(`世界书 ${curWi}→${linked.worldbookCount} 条`);
+            if (linked.regexCount !== curRx) parts.push(`正则 ${curRx}→${linked.regexCount} 条`);
+            if (!parts.length) parts.push('设定/人设内容已更新');
+            mojanLiveUpdate.value = {
+                ...linked,
+                diffSummary: parts.join(' · ')
+            };
+            return mojanLiveUpdate.value;
+        };
+
+        const applyLinkedMojanHotUpdate = async () => {
+            const upd = mojanLiveUpdate.value;
+            const char = currentCharacter.value;
+            const branch = currentStoryBranch.value;
+            if (mojanHotUpdating.value || !upd || !char?.uuid) return;
+            mojanHotUpdating.value = true;
+            const scope = copilotScopeKey();
+            const branchId = activeStoryBranchId.value;
+            let baseline = JSON.stringify(char);
+            const assertCurrent = () => {
+                if (scope !== copilotScopeKey() || currentCharacter.value !== char || currentStoryBranch.value !== branch
+                    || JSON.stringify(char) !== baseline) throw new Error('角色、分支或卡片内容已变更，请重新检查工程更新');
+            };
+            try {
+                await new Promise(resolve => setTimeout(resolve, 16));
+                assertCurrent();
+                saveGlobalUiTemplateRuntimeForCharacter(char, branchId);
+                baseline = JSON.stringify(char);
+                const updatedChar = pe.applyMojanCardToCharacter(char, upd.card, upd.coverBase64, {
+                    normalizeWorldInfo: normalizeWorldInfoEntry,
+                    normalizeRegex: (s, sc) => normalizeRegexScript(s, sc || 'character'),
+                    normalizeImportedRegex: (s, sc) => cardUtils.normalizeImportedRegexScript(
+                        { ...s, scope: sc || 'character' },
+                        { fallbackScope: sc || 'character', systemNames: systemRegexNames }
+                    ),
+                    normalizeUi: normalizeUiTemplate,
+                    mergeUi: mergeUiTemplatesPreservingState
+                });
+                const oldRules = runtimeResources.value.regexScripts;
+                const branches = branch
+                    ? storyBranches.value.map(item => {
+                        if (item !== branch) return item;
+                        const ids = chatHistory.value.flatMap(messageDisplayKeys);
+                        const lookupSet = new Set((item.displayVersions || []).flatMap(ep => ep.ids || []));
+                        const freshIds = ids.filter(id => !lookupSet.has(id));
+                        const nextDisplayVersions = freshIds.length
+                            ? [...(item.displayVersions || []), { id: generateUUID(), ids: freshIds, scripts: cloneForStorage(oldRules) }]
+                            : (item.displayVersions || []);
+                        const nextPatch = item.playPatch ? pe.rebasePatchToCard(updatedChar, item.playPatch) : null;
+                        return {
+                            ...item,
+                            displayVersions: nextDisplayVersions,
+                            ...(nextPatch ? { playPatch: nextPatch, baseCardVersion: updatedChar.version } : { baseCardVersion: updatedChar.version })
+                        };
+                    })
+                    : storyBranches.value;
+                const nextChars = characters.value.map(item => item === char ? updatedChar : item);
+                playWrite = window.RPHubStorage.savePlayEdit(
+                    char.uuid,
+                    { activeBranchId: branchId, branches },
+                    nextChars
+                );
+                await playWrite;
+                assertCurrent();
+                if (branch) {
+                    const updatedBranch = branches.find(b => b.id === branch.id);
+                    if (updatedBranch) {
+                        Object.assign(branch, {
+                            displayVersions: updatedBranch.displayVersions,
+                            ...(updatedBranch.playPatch ? { playPatch: updatedBranch.playPatch, baseCardVersion: updatedBranch.baseCardVersion } : {})
+                        });
+                    }
+                }
+                Object.assign(char, updatedChar);
+                if (currentCharacter.value === char) {
+                    const prevScopedFlag = _isApplyingCharacterScopedData;
+                    _isApplyingCharacterScopedData = true;
+                    try {
+                        applyCharacterScopedResources(char);
+                        loadGlobalUiTemplateRuntimeForCharacter(char);
+                    } finally {
+                        nextTick(() => {
+                            _isApplyingCharacterScopedData = prevScopedFlag;
+                        });
+                    }
+                }
+                if (dismissedMojanUpdateSigs[char.uuid]) {
+                    delete dismissedMojanUpdateSigs[char.uuid];
+                    saveDismissedMojanSigs(dismissedMojanUpdateSigs);
+                }
+                mojanLiveUpdate.value = null;
+                nextTick(() => clearMessageRenderCaches());
+                showToast(`已无感热更新《${char.name}》（v${updatedChar.version}），聊天记录与变量状态完整保留`, 'success', 4000);
+            } catch (err) {
+                showToast('热更新失败：' + String(err?.message || err), 'error');
+            } finally {
+                mojanHotUpdating.value = false;
+            }
+        };
+
+        const dismissLinkedMojanUpdate = () => {
+            const char = currentCharacter.value;
+            if (char?.uuid && mojanLiveUpdate.value?.signature) {
+                dismissedMojanUpdateSigs[char.uuid] = mojanLiveUpdate.value.signature;
+                saveDismissedMojanSigs(dismissedMojanUpdateSigs);
+            }
+            mojanLiveUpdate.value = null;
+        };
+
+        const deleteCharacterVersionSnapshot = async (index) => {
+            const char = currentCharacter.value;
+            if (!char || !Array.isArray(char.versions)) return;
+            const idx = Number(index);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= char.versions.length) return;
+            const removed = char.versions.splice(idx, 1)[0];
+            await saveData({ saveMemories: false });
+            showToast(`已删除快照 ${removed?.version ? 'v' + removed.version : ''}`.trim(), 'success');
+        };
+
+        const clearCharacterVersionSnapshots = async () => {
+            const char = currentCharacter.value;
+            if (!char || !Array.isArray(char.versions) || char.versions.length === 0) return;
+            const count = char.versions.length;
+            char.versions.splice(0, count);
+            await saveData({ saveMemories: false });
+            showToast(`已清空 ${count} 条原卡历史快照`, 'success');
+        };
+        const canRerollLastFloor = computed(() => {
+            const lastIdx = chatHistory.value.length - 1;
+            if (lastIdx < 0) return false;
+            const lastMsg = chatHistory.value[lastIdx];
+            if (!lastMsg) return false;
+            return lastMsg.role === 'user' || chatHistory.value.slice(0, lastIdx).some(m => m.role === 'user');
+        });
+        const runtimeResources = computed(() => ({
+            worldInfo: [
+                ...worldInfo.value.filter(e => e && e.scope === 'global'),
+                ...pe.effective(currentCharacter.value, patch.value, 'worldInfo').map(e => ({ ...e, ...normalizeWorldInfoEntry({ ...e, scope: 'character' }), uid: e.uid }))
+            ],
+            regexScripts: [
+                ...regexScripts.value.filter(s => s && s.scope === 'global'),
+                ...pe.effective(currentCharacter.value, patch.value, 'regexScripts').map(s => normalizeRegexScript(s, 'character'))
+            ],
+            uiTemplates: [
+                ...ensureGlobalUiTemplates(),
+                ...pe.effective(currentCharacter.value, patch.value, 'uiTemplates').map(t => normalizeUiTemplate({ ...t, scope: 'character' }))
+            ]
+        }));
+        const displayRefreshTick = ref(0);
+        let pendingPlayReply = null;
+        let generationResources = null;
+        const messageDisplayKey = (msg, index) => msg?.swipes?.[msg?.swipeIndex]?.id || msg?.id || ('floor-' + index);
+        const messageDisplayKeys = (msg, index) => (Array.isArray(msg?.swipes) && msg.swipes.length)
+            ? msg.swipes.map(swipe => swipe.id || msg.id || ('floor-' + index))
+            : [messageDisplayKey(msg, index)];
+        const displayLookup = computed(() => {
+            const lookup = new Map();
+            for (const epoch of currentStoryBranch.value?.displayVersions || []) {
+                for (const id of (epoch.ids || [])) lookup.set(id, epoch);
+            }
+            return lookup;
+        });
+        const displayEpoch = (msg, index) => displayLookup.value.get(messageDisplayKey(msg, index)) || null;
+
+        const changeCopilotTab = (tab) => {
+            copilot.tab = tab;
+            copilot.draft = null;
+            copilot.error = '';
+        };
+        const toggleCopilot = () => {
+            if (!currentCharacter.value || !currentStoryBranch.value) {
+                showToast('请先选择角色卡并进入对话', 'warning');
+                return;
+            }
+            copilot.globalRulesTick += 1;
+            copilot.open = !copilot.open;
+            if (copilot.open && copilot.mobileSheet === 'minimized') {
+                copilot.mobileSheet = 'half';
+            }
+        };
+        const setCopilotMobileSheet = (mode) => {
+            copilot.mobileSheet = mode;
+            if (mode !== 'minimized') copilot.open = true;
+        };
+        const startCopilotResize = (event) => {
+            if (window.innerWidth <= 900) return;
+            event.preventDefault();
+            copilot.resizing = true;
+            const startX = event.clientX;
+            const startWidth = copilot.width;
+            const onMove = (ev) => {
+                const maxW = Math.min(680, Math.floor(window.innerWidth * 0.56));
+                const nextW = Math.max(340, Math.min(maxW, startWidth + (startX - ev.clientX)));
+                copilot.width = nextW;
+            };
+            const onUp = () => {
+                copilot.resizing = false;
+                try { localStorage.setItem(COPILOT_WIDTH_KEY, String(copilot.width)); } catch (_) {}
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+        };
+        const openManualEntry = (kind, entry = null) => {
+            copilot.tab = 'manual';
+            copilot.manualKind = kind;
+            copilot.error = '';
+            const defaults = kind === 'worldInfo'
+                ? { ...normalizeWorldInfoEntry({ comment: '新条目', keys: [], content: '', enabled: true, scope: 'character' }), uid: generateUUID() }
+                : (kind === 'regexScripts'
+                    ? normalizeRegexScript({ id: generateUUID(), name: '新正则', regex: '', flags: 'g', replacement: '', markdownOnly: true, placement: [2], enabled: true }, 'character')
+                    : normalizeUiTemplate({ id: generateUUID(), name: '新状态栏模板', htmlTemplate: '<div style="padding:8px 12px;border-radius:10px;border:1px solid rgba(148,163,184,.3);">状态栏示例</div>', placement: 'bottom', order: 100, enabled: true, scope: 'character' }));
+            copilot.draft = cloneForStorage(entry ? { ...defaults, ...entry } : defaults);
+            copilot.keys = (copilot.draft.keys || []).join('，');
+            copilot.secondaryKeys = (copilot.draft.secondary_keys || []).join('，');
+        };
+        const askCopilotAboutTrigger = (hit) => {
+            copilot.tab = 'chat';
+            copilot.input = `请帮我检查并优化世界书条目「${hit.name || hit.id}」（当前命中词：${hit.keys?.join('、') || '常驻'}）：`;
+            copilot.open = true;
+            if (copilot.mobileSheet === 'minimized') copilot.mobileSheet = 'half';
+        };
+        const openCopilotForFloor = (index) => {
+            const msg = chatHistory.value[index];
+            if (!msg || !currentStoryBranch.value) return;
+            copilot.focusedFloor = {
+                index,
+                floor: index + 1,
+                role: msg.role,
+                content: String(msg.content || ''),
+                triggers: Array.isArray(msg.playTriggers) ? cloneForStorage(msg.playTriggers) : (cloneForStorage(currentStoryBranch.value.playTriggers || []))
+            };
+            copilot.open = true;
+            copilot.tab = 'chat';
+            if (copilot.mobileSheet === 'minimized') copilot.mobileSheet = 'half';
+        };
+        const clearFocusedFloor = () => {
+            copilot.focusedFloor = null;
+        };
+
+        let playWrite = Promise.resolve();
+        const markChangeCardUndone = (historyIdx) => {
+            for (const m of copilot.messages) {
+                for (const cardItem of (m.changeCards || [])) {
+                    if (cardItem.historyIndex >= historyIdx) cardItem.undone = true;
+                }
+            }
+        };
+
+        async function savePlayChange(action, entry = copilot.draft, sessionKind = null, changeMeta = null) {
+            const branch = currentStoryBranch.value;
+            const card = currentCharacter.value;
+            if (copilot.busy || !branch || !card) {
+                if (sessionKind) throw new Error('当前分支忙或不可写，请稍后再试');
+                return { ok: false };
+            }
+            const confirmations = { merge: '确认将本局试改定稿合并回原卡（会保留旧版快照）', mergeSelected: '确认将勾选试改定稿回原卡（未选项继续保留）', discard: '确认丢弃本局全部试改内容' };
+            if (!sessionKind && confirmations[action] && !window.confirm(confirmations[action] + '？')) {
+                return { ok: false, cancelled: true };
+            }
+            copilot.error = '';
+            copilot.busy = true;
+            let resultCard = null;
+            let mergeSyncInfo = null;
+            try {
+                const prior = branch.playPatch ? pe.normalizePatch(card, branch.playPatch) : null;
+                let next = null;
+                let merged = null;
+                let historyIndex = -1;
+
+                if (action === 'save' || action === 'delete') {
+                    const kind = sessionKind || copilot.manualKind;
+                    const value = cloneForStorage(entry);
+                    if (action === 'save' && kind === 'worldInfo') {
+                        if (!sessionKind) {
+                            value.keys = parseWorldInfoKeysText(copilot.keys, value.useRegex);
+                            value.secondary_keys = parseWorldInfoKeysText(copilot.secondaryKeys, value.useRegex);
+                        }
+                    } else if (action === 'save' && kind === 'regexScripts') {
+                        for (const field of ['minDepth', 'maxDepth']) {
+                            if (value[field] === '') value[field] = null;
+                        }
+                        pe.compileRegexCheck(value);
+                        delete value.findRegex;
+                        delete value.replaceString;
+                        delete value.disabled;
+                    }
+                    next = pe.edit(card, prior, kind, value, action === 'delete', changeMeta);
+                    historyIndex = Math.max(0, (next.history?.length || 1) - 1);
+                    if (changeMeta) {
+                        resultCard = { ...changeMeta, id: generateUUID(), historyIndex, undone: false };
+                    }
+                } else if (action === 'undo') {
+                    if (!prior?.history?.length) return { ok: false };
+                    historyIndex = prior.history.length - 1;
+                    next = pe.undo(card, prior);
+                } else if (action === 'revertTo') {
+                    const targetHistIdx = Number(entry);
+                    if (!prior || !Number.isInteger(targetHistIdx) || targetHistIdx < 0 || targetHistIdx >= (prior.history?.length || 0)) {
+                        return { ok: false };
+                    }
+                    historyIndex = targetHistIdx;
+                    next = pe.revertToHistoryIndex(card, prior, targetHistIdx);
+                } else if (action === 'discard') {
+                    next = null;
+                    historyIndex = 0;
+                } else if (action === 'merge') {
+                    if (!prior) return { ok: false };
+                    merged = pe.merge(card, prior);
+                } else if (action === 'mergeSelected') {
+                    if (!prior) return { ok: false };
+                    if (!copilot.selectedChanges.length) throw new Error('请先勾选要定稿的修改');
+                    const selected = window.RPHubCopilotSelection.prepare(card, prior, copilot.selectedChanges);
+                    merged = selected.merged;
+                    next = selected.remaining;
+                }
+
+                const revision = next?.baseCardVersion || pe.version(merged || card);
+                const update = { playPatch: next, baseCardVersion: revision };
+                const oldRules = runtimeResources.value.regexScripts;
+                const newRules = pe.effective(merged || card, next, 'regexScripts');
+                if (JSON.stringify(pe.effective(card, prior, 'regexScripts')) !== JSON.stringify(newRules)) {
+                    const ids = chatHistory.value.flatMap(messageDisplayKeys);
+                    if (pendingPlayReply) ids.push(pendingPlayReply);
+                    const freshIds = ids.filter(id => !displayLookup.value.has(id));
+                    if (freshIds.length) {
+                        update.displayVersions = [
+                            ...(branch.displayVersions || []),
+                            { id: generateUUID(), ids: freshIds, scripts: cloneForStorage(oldRules) }
+                        ];
+                    }
+                }
+                const branches = storyBranches.value.map(item => (item === branch || (branch.id && item.id === branch.id)) ? { ...item, ...update } : item);
+                const nextCardsList = merged
+                    ? characters.value.map(item => (item === card || (card.uuid && item.uuid === card.uuid)) ? merged : item)
+                    : null;
+                playWrite = window.RPHubStorage.savePlayEdit(
+                    card.uuid,
+                    { activeBranchId: branch.id, branches },
+                    nextCardsList
+                );
+                await playWrite;
+                if (nextCardsList) {
+                    const cIdx = characters.value.findIndex(item => item === card || (card.uuid && item.uuid === card.uuid));
+                    if (cIdx >= 0) characters.value[cIdx] = merged;
+                }
+                Object.assign(branch, update);
+                if (merged) {
+                    branch.playPatch = next;
+                    branch.baseCardVersion = merged.version;
+                    const bIdx = storyBranches.value.findIndex(item => item === branch || (branch.id && item.id === branch.id));
+                    if (bIdx >= 0) {
+                        storyBranches.value[bIdx].playPatch = next;
+                        storyBranches.value[bIdx].baseCardVersion = merged.version;
+                    }
+                    copilot.messages.forEach(msg => {
+                        if (Array.isArray(msg?.changeCards)) {
+                            msg.changeCards.forEach(cc => {
+                                if (cc && !cc.undone && (action !== 'mergeSelected'
+                                    || copilot.selectedChanges.includes(cc.kind + ':' + String(cc.targetId)))) cc.merged = true;
+                            });
+                        }
+                    });
+                    scheduleCopilotSave();
+                }
+
+                if (historyIndex >= 0 && ['undo', 'revertTo', 'discard'].includes(action)) {
+                    markChangeCardUndone(historyIndex);
+                    scheduleCopilotSave();
+                }
+
+                if (merged) {
+                    Object.assign(card, merged);
+                    if (currentCharacter.value && currentCharacter.value.uuid === card.uuid) {
+                        Object.assign(currentCharacter.value, merged);
+                        _isApplyingCharacterScopedData = true;
+                        applyCharacterScopedResources(currentCharacter.value);
+                        finishApplyingCharacterScopedData();
+                    }
+                    if (copilot.syncToMojanOnMerge) {
+                        mergeSyncInfo = await pe.syncMergedCardToMojanProject(card, {
+                            createIfMissing: copilot.createMojanIfMissing,
+                            label: '聊天边玩边改定稿 v' + merged.version
+                        });
+                        if (mergeSyncInfo?.synced) mojanLiveUpdate.value = null;
+                    }
+                    const syncMsg = mergeSyncInfo?.synced
+                        ? (mergeSyncInfo.createdNew ? '，并已建联同步到墨匠工程' : '，并已回写同步到墨匠工程')
+                        : '';
+                    showToast(`已定稿合并回原卡（v${merged.version}）${syncMsg}`, 'success', 4200);
+                } else if (!sessionKind) {
+                    if (action === 'undo' || action === 'revertTo') showToast('已撤回该次改动', 'info');
+                    else if (action === 'discard') showToast('已丢弃本局全部试改', 'info');
+                    else if (action === 'save') showToast('已存入本局试改补丁', 'success');
+                }
+                if (!sessionKind) copilot.draft = null;
+                clearMessageRenderCaches();
+                return { ok: true, changeCard: resultCard, mergeSyncInfo };
+            } catch (error) {
+                copilot.error = String(error?.message || error);
+                if (sessionKind) throw error;
+                showToast('操作失败：' + copilot.error, 'error');
+                return { ok: false, error: copilot.error };
+            } finally {
+                copilot.busy = false;
+            }
+        }
+
+        const refreshFloorDisplay = async (targetIndex = null) => {
+            const branch = currentStoryBranch.value;
+            if (!branch) return;
+            let idx = typeof targetIndex === 'number' ? targetIndex : -1;
+            if (idx < 0 || !chatHistory.value[idx]) {
+                for (let i = chatHistory.value.length - 1; i >= 0; i--) {
+                    if (chatHistory.value[i]?.role === 'assistant') { idx = i; break; }
+                }
+            }
+            if (idx < 0 && chatHistory.value.length) idx = chatHistory.value.length - 1;
+            const msg = chatHistory.value[idx];
+            if (!msg) return;
+            const targetIds = new Set(messageDisplayKeys(msg, idx));
+            const nextVersions = (branch.displayVersions || [])
+                .map(epoch => ({ ...epoch, ids: (epoch.ids || []).filter(id => !targetIds.has(id)) }))
+                .filter(epoch => epoch.ids.length > 0);
+            branch.displayVersions = nextVersions;
+            clearMessageRenderCaches();
+            displayRefreshTick.value += 1;
+            await saveStoryBranchesForCharacter();
+            showToast(`已用最新规则刷新第 #${idx + 1} 楼显示`, 'success');
+        };
+
+        const rerollLastFloorWithPatch = async () => {
+            if (isConversationBusy.value) {
+                showToast('当前正在生成回复，请稍后再重抽', 'warning');
+                return;
+            }
+            const lastIdx = chatHistory.value.length - 1;
+            if (lastIdx < 0 || !canRerollLastFloor.value) {
+                showToast('当前没有可重抽的楼层，请先发送一条消息', 'warning');
+                return;
+            }
+            await regenerateMessage(lastIdx);
+        };
+
+        const runCopilotQuickAction = async (kind) => {
+            const floor = copilot.focusedFloor?.floor;
+            const prefix = floor ? `针对第 #${floor} 楼：` : '';
+            const map = {
+                style: `${prefix}请帮我分析这段回复的文风/OOC 问题，并调整人物性格或指令，保留原本人物灵魂。`,
+                worldbook: `${prefix}请检查这段剧情里是不是缺少设定或者词条没触发，帮我补齐或优化世界书条目。`,
+                visual: `${prefix}请帮我检查这段回复里的状态栏、界面模板或显示正则有没有漏匹配或错乱，并直接修好。`
+            };
+            copilot.input = map[kind] || '';
+            await sendCopilotMessage();
+        };
+
+        const stopCopilotGeneration = () => {
+            if (copilotAbortController) {
+                copilotAbortController.abort();
+            }
+        };
+
+        const distillStoryToWorldbook = async () => {
+            if (!currentCharacter.value || !currentStoryBranch.value) {
+                showToast('请先进入角色对话', 'warning');
+                return;
+            }
+            const floor = copilot.focusedFloor?.floor;
+            copilot.open = true;
+            copilot.tab = 'chat';
+            if (copilot.mobileSheet === 'minimized') copilot.mobileSheet = 'half';
+            copilot.input = floor
+                ? `请针对第 #${floor} 楼及前后剧情，帮我提炼值得长期保留的新设定（新出场配角、重要地点、道具或关系转折），先排查已有世界书避免重复，再整理写入本局试改补丁。`
+                : '请帮我复盘最近几轮剧情，提炼值得长期保留的新出场配角、地点、重要物品或秘密转折，先查重再沉淀进世界书补丁里。';
+            await sendCopilotMessage();
+        };
+
+        const addCopilotImageFiles = async (files) => {
+            const remaining = Math.max(0, 3 - copilot.images.length);
+            if (!remaining) {
+                showToast('单次最多附加 3 张截图', 'warning');
+                return;
+            }
+            const valid = Array.from(files || []).filter(f => f && f.type && f.type.startsWith('image/') && f.size <= 20 * 1024 * 1024).slice(0, remaining);
+            if (!valid.length) return;
+            for (const f of valid) {
+                try {
+                    const rawUrl = await readFileAsDataUrl(f);
+                    const compressed = typeof compressImage === 'function'
+                        ? await compressImage(rawUrl, 1280, 0.82).catch(() => rawUrl)
+                        : rawUrl;
+                    copilot.images.push({ id: generateUUID(), name: f.name || '截图.png', dataUrl: compressed });
+                } catch (_) {
+                    showToast('图片读取失败', 'error');
+                }
+            }
+        };
+
+        const handleCopilotImageSelection = async (event) => {
+            const input = event.target;
+            const files = Array.from(input?.files || []);
+            if (input) input.value = '';
+            await addCopilotImageFiles(files);
+        };
+
+        const handleCopilotPaste = async (event) => {
+            const items = Array.from(event?.clipboardData?.items || []);
+            const imgFiles = items.filter(it => it.type && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+            if (!imgFiles.length) return;
+            event.preventDefault();
+            await addCopilotImageFiles(imgFiles);
+        };
+
+        const removeCopilotImage = (id) => {
+            copilot.images = copilot.images.filter(im => im.id !== id);
+        };
+
+        const sendCopilotMessage = async () => {
+            let text = String(copilot.input || '').trim();
+            const attachedImages = copilot.images.map(im => ({ ...im }));
+            if ((!text && !attachedImages.length) || copilot.streaming) return;
+            if (!text && attachedImages.length) {
+                text = '请结合这张截图帮我排查界面排版、状态栏或显示正则问题，并直接给出修复。';
+            }
+            const branch = currentStoryBranch.value;
+            const card = currentCharacter.value;
+            if (!card || !branch) {
+                showToast('请先进入一个角色对话', 'warning');
+                return;
+            }
+            const modelCfg = copilotEngine.resolveModelConfig(settings, availableModels.value, copilot.modelPref);
+            if (modelCfg.error) {
+                copilot.error = modelCfg.error;
+                copilot.messages.push(reactive({
+                    id: generateUUID(),
+                    role: 'assistant',
+                    content: modelCfg.error,
+                    reasoning: '',
+                    steps: [],
+                    changeCards: [],
+                    isError: true
+                }));
+                scheduleCopilotSave();
+                return;
+            }
+
+            copilot.error = '';
+            copilot.globalRulesTick += 1;
+            const attachedFloor = copilot.focusedFloor ? cloneForStorage(copilot.focusedFloor) : null;
+            const userMsg = reactive({
+                id: generateUUID(),
+                role: 'user',
+                content: text,
+                images: attachedImages,
+                focusedFloor: attachedFloor ? { floor: attachedFloor.floor, triggersCount: attachedFloor.triggers?.length || 0 } : null
+            });
+            copilot.messages.push(userMsg);
+            copilot.input = '';
+            copilot.images = [];
+
+            const assistantMsg = reactive({
+                id: generateUUID(),
+                role: 'assistant',
+                content: '',
+                reasoning: '',
+                steps: [],
+                changeCards: [],
+                modelUsed: modelCfg.model,
+                stepsOpen: true,
+                reasoningOpen: false,
+                isError: false
+            });
+            copilot.messages.push(assistantMsg);
+            scheduleCopilotSave();
+
+            copilot.streaming = true;
+            copilotAbortController = new AbortController();
+
+            const historyPayload = copilot.messages
+                .slice(0, -1)
+                .filter(m => !m.isError && (String(m.content || '').trim() || (Array.isArray(m.images) && m.images.length)))
+                .map(m => ({
+                    role: m.role,
+                    content: m.focusedFloor
+                        ? `[针对第 #${m.focusedFloor.floor} 楼] ${m.content}`
+                        : m.content,
+                    images: Array.isArray(m.images) ? m.images : []
+                }));
+
+            const turnScope = copilotScopeKey();
+            const turnController = copilotAbortController;
+            const assertTurnCurrent = () => {
+                if (turnController.signal.aborted || turnScope !== copilotScopeKey()
+                    || currentCharacter.value !== card || currentStoryBranch.value !== branch) {
+                    throw new Error('角色或分支已切换，本轮副驾操作已停止');
+                }
+            };
+            const host = {
+                getCard: () => { assertTurnCurrent(); return card; },
+                getBranch: () => { assertTurnCurrent(); return branch; },
+                getFloors: () => { assertTurnCurrent(); return chatHistory.value; },
+                getFocusedFloor: () => attachedFloor || copilot.focusedFloor,
+                generateId: () => generateUUID(),
+                normalizeEntry: (kind, raw) => {
+                    if (kind === 'worldInfo') return { ...raw, ...normalizeWorldInfoEntry(raw), uid: raw.uid, scope: 'character' };
+                    if (kind === 'regexScripts') return normalizeRegexScript(raw, 'character');
+                    return normalizeUiTemplate(raw);
+                },
+                runTriggerTest: (floors, scanDepth) => {
+                    const wiList = runtimeResources.value.worldInfo;
+                    const testCfg = Number.isFinite(Number(scanDepth))
+                        ? { ...worldInfoSettings, scanDepth: Math.max(0, Number(scanDepth)) }
+                        : worldInfoSettings;
+                    return resolveWorldInfoEntries(wiList, floors, testCfg);
+                },
+                applyPatchChange: async (act, ent, kind, meta) => {
+                    assertTurnCurrent();
+                    return await savePlayChange(act, ent, kind, meta);
+                },
+                streamCompletion: async ({ apiUrl, apiKey, model, messages, signal, onDelta, tools }) => {
+                    return await requestTrackedChatCompletion({
+                        url: buildApiEndpoint(apiUrl, 'chat/completions'),
+                        apiUrl,
+                        apiKey,
+                        model,
+                        messages,
+                        tools,
+                        stream: true,
+                        signal,
+                        onDelta
+                    }, 'mojan_copilot');
+                }
+            };
+
+            try {
+                const res = await copilotEngine.runCopilotTurn({
+                    historyMessages: historyPayload,
+                    host,
+                    modelConfig: modelCfg,
+                    useGlobalRules: copilot.useGlobalRules,
+                    signal: turnController.signal,
+                    onUpdate: (snap) => {
+                        if (turnScope !== copilotScopeKey()) return;
+                        assistantMsg.content = snap.content;
+                        assistantMsg.reasoning = snap.reasoning;
+                        assistantMsg.steps = snap.steps;
+                        assistantMsg.changeCards = snap.changeCards;
+                    }
+                });
+                assistantMsg.content = res.content;
+                assistantMsg.reasoning = res.reasoning;
+                assistantMsg.steps = res.steps;
+                assistantMsg.changeCards = res.changeCards;
+                assistantMsg.stepsOpen = false;
+                if (attachedFloor) copilot.focusedFloor = null;
+            } catch (err) {
+                assistantMsg.isError = true;
+                assistantMsg.content = '请求出错：' + String(err?.message || err);
+                assistantMsg.stepsOpen = false;
+            } finally {
+                if (copilotAbortController === turnController) {
+                    copilot.streaming = false;
+                    copilotAbortController = null;
+                }
+                if (turnScope === copilotScopeKey()) await persistCopilotConversationNow(turnScope);
+            }
+        };
+
+        const clearCopilotMessages = async () => {
+            if (copilot.streaming) stopCopilotGeneration();
+            copilot.messages = [];
+            copilot.focusedFloor = null;
+            await persistCopilotConversationNow();
+        };
+
+        watch(() => [currentCharacter.value?.uuid, activeStoryBranchId.value], () => {
+            copilot.draft = null;
+            copilot.error = '';
+            copilot.images = [];
+            copilot.globalRulesTick += 1;
+            if (copilot.streaming) stopCopilotGeneration();
+            restoreCopilotConversationForScope();
+            checkLinkedMojanProjectUpdate();
+        });
         const storyRouteMap = computed(() => createStoryRouteMap({
             branches: storyBranches.value,
             activeBranchId: activeStoryBranchId.value,
@@ -5276,10 +6163,10 @@ const app = createApp({
         const processRegex = (text, options = {}) => {
             if (!text) return '';
             // options: { isDisplay, isPrompt, role, depth }
-            const { isDisplay = false, isPrompt = false, role = null, depth = 0 } = options;
+            const { isDisplay = false, isPrompt = false, role = null, depth = 0, scripts = null } = options;
             let result = replaceUserNamePlaceholder(text);
             if (role === 'system') return result;
-            const orderedScripts = [...regexScripts.value].sort((a, b) => {
+            const orderedScripts = [...(scripts || runtimeResources.value.regexScripts)].sort((a, b) => {
                 const aIsImageGen = (a.name || a.scriptName) === 'NAI画图正则';
                 const bIsImageGen = (b.name || b.scriptName) === 'NAI画图正则';
                 return aIsImageGen === bIsImageGen ? 0 : (aIsImageGen ? 1 : -1);
@@ -5379,15 +6266,16 @@ const app = createApp({
             getMemoryCitationLabel: no => memoryCitationLabels.value.get(no),
             getMemoryCitationVersion: () => memoryCitationVersion.value
         });
-        watch(() => [settings.styleFilterEnabled, regexScripts.value, user.name], () => {
+        watch(() => [settings.styleFilterEnabled, runtimeResources.value.regexScripts, user.name], () => {
             clearMessageRenderCaches();
         }, { deep: true });
 
-        const messageUsesHtmlFrame = (msg) => {
+        const messageUsesHtmlFrame = (msg, index) => {
             if (!msg || !msg.content) return false;
-            if (msg.isTriggered) return msg.showRaw && contentUsesHtmlFrame(msg.content, msg.role);
+            void displayRefreshTick.value;
+            if (msg.isTriggered) return msg.showRaw && contentUsesHtmlFrame(msg.content, msg.role, false, displayEpoch(msg, index));
             const parsed = parseCot(msg.content);
-            return contentUsesHtmlFrame(parsed.main || msg.content, msg.role);
+            return contentUsesHtmlFrame(parsed.main || msg.content, msg.role, false, displayEpoch(msg, index));
         };
 
         const messageHasUiTemplateBlocks = (msg) => {
@@ -7244,10 +8132,9 @@ const app = createApp({
 
         // 世界书主动检索：模型自己决定查什么，不再把整本设定每轮硬塞进上下文。
         const worldInfoTool = window.RPHubWorldInfoTool.create({
-            getEntries: () => [
-                ...(Array.isArray(worldInfo.value) ? worldInfo.value : []).map(entry => ({ entry, scope: 'character' })),
-                ...(Array.isArray(globalWorldInfo.value) ? globalWorldInfo.value : []).map(entry => ({ entry, scope: 'global' }))
-            ],
+            getEntries: () => (generationResources || runtimeResources.value).worldInfo.map(entry => ({
+                entry, scope: entry.scope === 'global' ? 'global' : 'character'
+            })),
             getCharName: () => String(currentCharacter.value?.name || ''),
             getUserName: () => String(user.name || ''),
             getCurrentFloors: () => postprocessChatHistory(chatHistory.value, { includeSystem: false }).length,
@@ -7382,6 +8269,13 @@ const app = createApp({
                 window.RPHubSideTasks?.endMain?.();
             };
             const releaseMainOnAbort = () => queueMicrotask(mainTalkEnds);
+            const round = runtimeResources.value;
+            const roundCard = pe.effectiveFields(currentCharacter.value, patch.value);
+            const roundBranch = currentStoryBranch.value;
+            generationResources = round;
+            let roundTriggers = [];
+            const pendingReplyId = continueAssistantMessageId || generateUUID();
+            pendingPlayReply = pendingReplyId;
             let generatedAssistantMessageId = null;
             let assistantMessage = null;
             let continuingAssistantMessage = null;
@@ -7474,7 +8368,10 @@ const app = createApp({
                     groups: wiGroups,
                     triggerMap: triggeredEntries,
                     budget: worldInfoBudget
-                } = resolveWorldInfoEntries(worldInfo.value, postprocessedChatHistory, worldInfoSettings);
+                } = resolveWorldInfoEntries(round.worldInfo, postprocessedChatHistory, worldInfoSettings);
+                roundTriggers = budgetedEntries.filter(entry => entry.scope !== 'global').map(entry => ({
+                    id: entry.uid, name: entry.comment, keys: triggeredEntries.get(entry)?.matchedKeys || []
+                }));
                 await markPrepStage('预设与角色卡');
 
                 // Construct Prompt Parts
@@ -7494,8 +8391,9 @@ const app = createApp({
                     .join('\n\n');
                 const otherPresets = systemPresets.filter(p => p.name !== '破限');
 
-                const charPrompt = getCurrentCharacterPrompt();
-                const mesExample = currentCharacter.value.mes_example;
+                const charPrompt = BUILTIN_PROMPTS.buildCharacterPrompt(settings.injectCharacterDescription !== false
+                    ? roundCard : { name: roundCard.name, personality: roundCard.personality });
+                const mesExample = roundCard.mes_example;
 
                 let userPrompt = buildUserInfoPrompt();
 
@@ -7973,7 +8871,7 @@ const app = createApp({
                     name: currentCharacter.value.name,
                     content: content || '',
                     reasoning: reasoning || '',
-                    id: generateUUID(),
+                    id: pendingReplyId,
                     shouldAnimate: true,
                     isCotOpen: false,
                     isReasoningOpen: true,
@@ -8295,6 +9193,14 @@ const app = createApp({
                     continuationToolCall.status = 'done';
                 }
                 collapseActiveNativeReasoning();
+                if (assistantMessage && !generationFailed && isSameConversation()) {
+                    assistantMessage.playTriggers = cloneForStorage(roundTriggers);
+                    if (roundBranch) {
+                        roundBranch.playTriggers = cloneForStorage(roundTriggers);
+                        saveStoryBranchesForCharacter().catch(error => showToast('触发记录保存失败：' + error.message, 'error'));
+                    }
+                }
+                if (myEpoch === generationEpoch) { pendingPlayReply = null; generationResources = null; }
                 await saveChatHistoryNow();
                 if (assistantMessage?.content && !generationFailed) {
                     // 角色分工：场景与审校在这里预计算，结论供下一轮注入。不阻塞本次出字。
@@ -10984,6 +11890,9 @@ const app = createApp({
             const char = currentCharacter.value;
             const target = storyBranches.value.find(branch => branch.id === branchId);
             if (!char?.uuid || !target || branchId === activeStoryBranchId.value || storyBranchSwitching.value) return;
+            stopCopilotGeneration();
+            await persistCopilotConversationNow();
+            if (copilot.busy) await playWrite.catch(() => {});
             clearPendingChatImages();
             clearPendingCardInteraction();
             storyBranchSwitching.value = true;
@@ -11071,6 +11980,9 @@ const app = createApp({
             }
             clearPendingChatImages();
             clearPendingCardInteraction();
+            stopCopilotGeneration();
+            await persistCopilotConversationNow();
+            if (copilot.busy) await playWrite.catch(() => {});
             // 换卡等于换人：上一张卡的行动建议和认知看板都不能留在这里
             resetActionSuggestions();
             descPanelTab.value = 'about';
@@ -11127,8 +12039,7 @@ const app = createApp({
 
             _isApplyingCharacterScopedData = true;
             currentCharacterIndex.value = index;
-            // 换卡等于换人：副驾上一张卡的待确认方案与对话不能带过来
-            if (previousCharacterIndex !== index) copilot.reset();
+            // 副驾由统一集成层监听实时角色::分支，停止旧任务后绑定对应原版工程。
             storyBranches.value = branchState.branches;
             activeStoryBranchId.value = branchState.activeBranchId;
             selectedStoryBranchId.value = branchState.activeBranchId;
@@ -12086,6 +12997,9 @@ const app = createApp({
         });
 
         onBeforeUnmount(() => {
+            stopCopilotGeneration();
+            clearTimeout(copilotSaveTimer);
+            persistCopilotConversationNow();
             activeSortable?.destroy();
             generatedImageObserver?.disconnect();
             generatedImageTasks.clear();
@@ -12465,6 +13379,16 @@ const app = createApp({
             spotImageState, spotImage, openSpotImageForMessage, runSpotImage, applySpotImageToMessage,
             applyCharacterScopedResources, // 切角色后同步世界书/正则
             copilotOpen, copilotBusy, openCopilot, closeCopilot,
+            copilotApiSettings, copilotApiSaved, loadCopilotApiSettings, saveCopilotApiSettings, openCopilotApiSettings,
+            copilot, copilotModelInfo, copilotGlobalRulesInfo, mojanLiveUpdate, mojanHotUpdating,
+            checkLinkedMojanProjectUpdate, applyLinkedMojanHotUpdate, dismissLinkedMojanUpdate,
+            deleteCharacterVersionSnapshot, clearCharacterVersionSnapshots,
+            distillStoryToWorldbook, handleCopilotImageSelection, handleCopilotPaste, removeCopilotImage,
+            editorRows, filteredManualRows, editedRows, patch, outdatedPatch,
+            displayEpoch, displayRefreshTick, canRerollLastFloor, changeCopilotTab, toggleCopilot,
+            setCopilotMobileSheet, startCopilotResize, openManualEntry, askCopilotAboutTrigger,
+            openCopilotForFloor, clearFocusedFloor, savePlayChange, refreshFloorDisplay, rerollLastFloorWithPatch,
+            runCopilotQuickAction, stopCopilotGeneration, sendCopilotMessage, clearCopilotMessages,
             reattachUiBlocks: () => {
                 const ok = attachUiTemplateBlocksToLastAssistant();
                 showToast(ok ? 'UI 块已重挂到最新回复' : '当前没有可挂载的 AI 回复', ok ? 'success' : 'info');

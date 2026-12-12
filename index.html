@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-06.8">
+    <meta name="rphub-build" content="2026-12-12.1">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -50,6 +50,7 @@
     <script>document.write('<link rel="stylesheet" href="assets/css/theme.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
         + '<link rel="stylesheet" href="assets/css/styles.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
         + '<link rel="stylesheet" href="assets/css/visual-refresh.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
+        + '<link rel="stylesheet" href="assets/css/play-edit.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
         + '<link rel="stylesheet" href="assets/css/rebrand.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">');</script>
     <script defer src="assets/js/tailwind-theme.js?v=2026-11-22.1"></script>
 </head>
@@ -132,7 +133,8 @@
 
 
             <!-- Chat View -->
-            <div v-show="currentView === 'chat'" class="chat-view-root flex flex-col h-full relative">
+            <div v-show="currentView === 'chat'" :class="['chat-view-root flex flex-row h-full relative', { 'is-copilot-resizing': copilot.resizing }]">
+                <div class="chat-stage-pane flex-1 flex flex-col h-full min-w-0 relative overflow-hidden">
 
                 <!-- Character Background Layer -->
                 <div v-if="settings.useCharacterBackground && currentCharacter?.avatar"
@@ -360,6 +362,17 @@
                     </div>
                 </div>
 
+                <div v-if="mojanLiveUpdate && currentCharacter" class="mojan-hot-update-bar" role="status">
+                    <div class="mojan-hot-update-info">
+                        <strong>墨匠工程有新版 · {{ mojanLiveUpdate.name }}</strong>
+                        <small>{{ mojanLiveUpdate.diffSummary }}（可热更新到当前聊天，不丢对话记录）</small>
+                    </div>
+                    <div class="mojan-hot-update-actions">
+                        <button type="button" class="mojan-verify-btn" :disabled="mojanHotUpdating" @click="applyLinkedMojanHotUpdate">{{ mojanHotUpdating ? '热更新中…' : '一键热更新' }}</button>
+                        <button type="button" class="mojan-mini-btn" @click="dismissLinkedMojanUpdate">忽略</button>
+                    </div>
+                </div>
+
                 <!-- Chat Messages -->
                 <div ref="chatContainer" @click="showChatModelSelector = false"
                     @scroll="handleChatScroll"
@@ -459,7 +472,8 @@
                                             class="cursor-pointer hover:opacity-80 transition-opacity" title="点击收起">
                                             <div class="markdown-body"
                                                 :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                v-html="renderMarkdown(msg.content, msg.role)">
+                                                :data-refresh-tick="displayRefreshTick"
+                                                v-html="renderMarkdown(msg.content, msg.role, false, true, false, displayEpoch(msg, index))">
                                             </div>
                                         </div>
 
@@ -605,7 +619,8 @@
                                                     <div v-if="processMainContent(parseCot(msg.content).main, true).text"
                                                         class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, true).text, msg.role)">
+                                                        :data-refresh-tick="displayRefreshTick"
+                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, true).text, msg.role, false, true, false, displayEpoch(msg, index))">
                                                     </div>
                                                     <div v-if="processMainContent(parseCot(msg.content).main, true).showSpinner"
                                                         class="flex flex-col items-center justify-center p-8 w-full mt-2 gap-4 opacity-90">
@@ -618,7 +633,8 @@
                                                 <template v-else>
                                                     <div class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role)">
+                                                        :data-refresh-tick="displayRefreshTick"
+                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role, false, true, false, displayEpoch(msg, index))">
                                                     </div>
                                                 </template>
                                             </template>
@@ -682,6 +698,15 @@
                                                 viewBox="0 0 24 24" aria-hidden="true">
                                                 <use href="#icon-story-branch"></use>
                                             </svg>
+                                        </button>
+                                        <button v-if="msg.role === 'assistant' && currentStoryBranch" @click="openCopilotForFloor(index); playMessageActionFeedback($event)"
+                                            class="message-action-button message-action-button--labeled"
+                                            title="让墨匠针对这一楼改卡或查触发" aria-label="找墨匠调教">
+                                            <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                                            </svg>
+                                            <span class="message-action-label">找墨匠</span>
                                         </button>
                                         <button v-if="canDeleteMessage(index)" @click="deleteMessage(index)"
                                             class="message-action-button message-action-button--danger"
@@ -1293,8 +1318,8 @@
                                             d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
                                     </svg>
                                 </button>
-                                <button type="button" @click="openCopilot()" class="island-button"
-                                    :class="{ 'is-active': copilotOpen }" :aria-expanded="copilotOpen"
+                                <button type="button" @click="toggleCopilot" class="island-button"
+                                    :class="{ 'is-active': copilot.open }" :aria-expanded="copilot.open"
                                     title="墨匠副驾：完整工程助手，边玩边改，改完立即生效">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -1390,6 +1415,283 @@
                         </div>
                     </div>
                 </div>
+
+                </div><!-- /.chat-stage-pane -->
+
+                <div v-if="copilot.open && currentStoryBranch"
+                    class="mojan-copilot-resizer" @pointerdown="startCopilotResize" title="拖动调整副驾宽度"></div>
+
+                <aside v-if="copilot.open && currentStoryBranch"
+                    :class="['mojan-copilot-pane', copilot.mobileSheet === 'full' ? 'is-sheet-full' : (copilot.mobileSheet === 'minimized' ? 'is-sheet-minimized' : 'is-sheet-half')]"
+                    :style="{ width: copilot.width + 'px' }"
+                    role="region" aria-label="墨匠副驾">
+                    <div class="mojan-copilot-grabber" @click="setCopilotMobileSheet(copilot.mobileSheet === 'full' ? 'half' : 'full')" title="点击切换半屏 / 全屏">
+                        <span></span>
+                    </div>
+                    <header class="mojan-copilot-head">
+                        <div class="mojan-copilot-title">
+                            <span class="mojan-copilot-badge">墨</span>
+                            <div class="min-w-0">
+                                <strong>墨匠副驾</strong>
+                                <small>{{ currentCharacter?.name }} · {{ currentStoryBranch.name }}</small>
+                            </div>
+                        </div>
+                        <div class="mojan-copilot-head-actions">
+                            <select v-model="copilot.modelPref" class="mojan-copilot-model-select" :title="'当前使用：' + (copilotModelInfo.sourceLabel || '未配置')">
+                                <option value="auto">智能优选 ({{ copilotModelInfo.hasMojan ? '墨匠优先' : '跟随聊天' }})</option>
+                                <option value="chat">聊天模型 ({{ copilotModelInfo.chatModel || '未设' }})</option>
+                                <option v-if="copilotModelInfo.hasMojan" value="mojan">墨匠模型 ({{ copilotModelInfo.mojanModel }})</option>
+                                <option v-for="mid in copilotModelInfo.allModels" :key="mid" :value="mid">{{ mid }}</option>
+                            </select>
+                            <button type="button" class="mojan-icon-btn mojan-mobile-only"
+                                @click="setCopilotMobileSheet(copilot.mobileSheet === 'full' ? 'half' : 'full')"
+                                :title="copilot.mobileSheet === 'full' ? '缩回半屏' : '展开全屏'">
+                                {{ copilot.mobileSheet === 'full' ? '半屏' : '全屏' }}
+                            </button>
+                            <button type="button" class="mojan-icon-btn mojan-mobile-only" @click="setCopilotMobileSheet('minimized')" title="收成悬浮胶囊">收起</button>
+                            <button type="button" class="mojan-icon-btn" @click="openCopilotApiSettings" title="副驾独立接口设置" aria-label="副驾独立接口设置">⚙</button>
+                            <button type="button" class="mojan-icon-btn mojan-desktop-only" @click="copilot.open = false" title="关闭副驾（对话仍会保留）">关闭</button>
+                        </div>
+                    </header>
+
+                    <nav class="mojan-copilot-tabs">
+                        <button type="button" class="mojan-tab-btn" :class="{ 'is-active': copilot.tab === 'chat' }" @click="changeCopilotTab('chat')">对话</button>
+                        <button type="button" class="mojan-tab-btn" :class="{ 'is-active': copilot.tab === 'triggers' }" @click="changeCopilotTab('triggers')">本轮触发{{ currentStoryBranch.playTriggers?.length ? ' (' + currentStoryBranch.playTriggers.length + ')' : '' }}</button>
+                        <button type="button" class="mojan-tab-btn" :class="{ 'is-active': copilot.tab === 'manual' }" @click="changeCopilotTab('manual')">直编</button>
+                        <button type="button" class="mojan-tab-btn" :class="{ 'is-active': copilot.tab === 'patch' }" @click="changeCopilotTab('patch')">试改{{ editedRows.length ? ' (' + editedRows.length + ')' : '' }}</button>
+                    </nav>
+
+                    <div v-if="copilotGlobalRulesInfo.count > 0 || copilotGlobalRulesInfo.hasStrategyPrefs" class="mojan-global-rules-bar">
+                        <span class="mojan-global-rules-text" :title="copilotGlobalRulesInfo.titles.join(' / ')">
+                            墨匠全局规则{{ copilot.useGlobalRules ? '已同步' : '已暂停遵循' }} · {{ copilotGlobalRulesInfo.count }} 条{{ copilotGlobalRulesInfo.titles.length ? '（' + copilotGlobalRulesInfo.titles.slice(0, 2).join('、') + (copilotGlobalRulesInfo.titles.length > 2 ? '…' : '') + '）' : '' }}
+                        </span>
+                        <label class="mojan-global-rules-toggle">
+                            <input type="checkbox" v-model="copilot.useGlobalRules">
+                            <span>遵循</span>
+                        </label>
+                    </div>
+
+                    <p v-if="outdatedPatch" class="mojan-status-banner is-warn" role="status">原卡已经升版，本局试改补丁基于旧版（v{{ patch.baseCardVersion }}），你仍可继续试玩或决定放弃/覆盖合并。</p>
+                    <p v-if="copilot.error" class="mojan-status-banner is-error" role="alert">{{ copilot.error }}</p>
+
+                    <div v-if="copilot.tab === 'chat'" class="mojan-copilot-body">
+                        <div v-if="copilot.focusedFloor" class="mojan-focus-bar">
+                            <div class="mojan-focus-bar-head">
+                                <span>已锁定第 #{{ copilot.focusedFloor.floor }} 楼作为修改现场（命中 {{ copilot.focusedFloor.triggers?.length || 0 }} 条词条）</span>
+                                <button type="button" class="mojan-mini-btn" @click="clearFocusedFloor">取消</button>
+                            </div>
+                            <div class="mojan-focus-bar-snippet">{{ copilot.focusedFloor.content }}</div>
+                            <div class="mojan-quick-pills">
+                                <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="runCopilotQuickAction('style')">修文风 / 去 OOC</button>
+                                <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="runCopilotQuickAction('worldbook')">补或改世界书</button>
+                                <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="runCopilotQuickAction('visual')">修状态栏 / 正则</button>
+                                <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="distillStoryToWorldbook">沉淀剧情为设定</button>
+                            </div>
+                        </div>
+
+                        <div class="mojan-chat-stream">
+                            <div v-if="!copilot.messages.length" class="mojan-empty-guide">
+                                <strong>边玩边改 · 墨匠副驾已就位</strong>
+                                <div>所有改动都会先写进当前剧情分支的「试改补丁」，改完直接在下面点按钮重抽上一楼或刷新渲染看效果，不会把原卡改坏；满意后再一键定稿并回写墨匠工程。</div>
+                                <div class="mojan-quick-pills">
+                                    <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="runCopilotQuickAction('style')">帮我把性格/文风调顺一点</button>
+                                    <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="runCopilotQuickAction('worldbook')">帮我排查为什么词条没触发</button>
+                                    <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="distillStoryToWorldbook">沉淀最近剧情为世界书</button>
+                                    <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="copilot.input = '帮我体检一下这张卡的设定、关键词和正则有没有问题'; sendCopilotMessage()">全卡设定体检</button>
+                                </div>
+                            </div>
+
+                            <div v-for="m in copilot.messages" :key="m.id" :class="['mojan-msg', m.role === 'user' ? 'is-user' : 'is-assistant', { 'is-error': m.isError }]">
+                                <details v-if="m.reasoning" class="mojan-steps-details" :open="m.reasoningOpen">
+                                    <summary @click.prevent="m.reasoningOpen = !m.reasoningOpen">查看副驾思考过程</summary>
+                                    <div class="mt-1 whitespace-pre-wrap text-xs opacity-80">{{ m.reasoning }}</div>
+                                </details>
+                                <details v-if="m.steps && m.steps.length" class="mojan-steps-details" :open="m.stepsOpen">
+                                    <summary @click.prevent="m.stepsOpen = !m.stepsOpen">已执行 {{ m.steps.length }} 步操作（点击展开详情）</summary>
+                                    <div v-for="(st, sidx) in m.steps" :key="sidx" class="mojan-step-row">
+                                        <span>{{ st.title }}{{ st.detail && st.detail !== '完成' ? ' · ' + st.detail : '' }}</span>
+                                        <span :class="['mojan-step-status', 'is-' + st.status]">{{ st.status === 'done' ? '完成' : (st.status === 'error' ? '拦截' : '进行中…') }}</span>
+                                    </div>
+                                </details>
+                                <div v-if="Array.isArray(m.images) && m.images.length" class="mojan-msg-images">
+                                    <img v-for="img in m.images" :key="img.id" :src="img.dataUrl" :alt="img.name || '截图'">
+                                </div>
+                                <div v-if="m.content || (copilot.streaming && m === copilot.messages[copilot.messages.length - 1])" class="mojan-msg-bubble">
+                                    {{ m.content || '墨匠正在思考与处理…' }}
+                                </div>
+                                <div v-for="cardItem in (m.changeCards || [])" :key="cardItem.id" :class="['mojan-diff-card', { 'is-undone': cardItem.undone }]">
+                                    <div class="mojan-diff-head">
+                                        <span>{{ cardItem.undone ? '已撤回 · ' : (cardItem.merged ? '已定稿 · ' : '已试改 · ') }}{{ cardItem.targetName }}</span>
+                                        <button v-if="!cardItem.undone && !cardItem.merged" type="button" class="mojan-mini-btn" :disabled="copilot.busy" @click="savePlayChange('revertTo', cardItem.historyIndex)">撤回这步</button>
+                                    </div>
+                                    <div v-if="cardItem.before" class="mojan-diff-before">- {{ cardItem.before }}</div>
+                                    <div v-if="cardItem.after" class="mojan-diff-after">+ {{ cardItem.after }}</div>
+                                    <div v-if="!cardItem.undone && !cardItem.merged" class="mojan-diff-actions">
+                                        <button v-if="cardItem.verifyAction === 'reroll'" type="button" class="mojan-verify-btn" :disabled="!canRerollLastFloor || isConversationBusy" @click="rerollLastFloorWithPatch">按新设定重抽上一楼</button>
+                                        <button v-else type="button" class="mojan-verify-btn" :disabled="!chatHistory.length" @click="refreshFloorDisplay()">原地刷新本楼渲染</button>
+                                        <button type="button" class="mojan-mini-btn" @click="changeCopilotTab('patch')">查看全部试改 ({{ editedRows.length }})</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mojan-composer">
+                            <div v-if="copilot.images.length" class="mojan-pending-images">
+                                <div v-for="img in copilot.images" :key="img.id" class="mojan-pending-img-item">
+                                    <img :src="img.dataUrl" :alt="img.name">
+                                    <button type="button" class="mojan-pending-img-del" @click="removeCopilotImage(img.id)" title="移除截图">×</button>
+                                </div>
+                            </div>
+                            <div class="mojan-composer-box">
+                                <textarea v-model="copilot.input" rows="2"
+                                    @paste="handleCopilotPaste"
+                                    @keydown.ctrl.enter.prevent="sendCopilotMessage"
+                                    placeholder="告诉墨匠哪里写歪了、要补什么设定，或直接粘贴/上传状态栏截图…（Ctrl+Enter 发送）"></textarea>
+                                <input ref="copilotImageInput" type="file" accept="image/*" multiple class="hidden" @change="handleCopilotImageSelection">
+                                <div class="mojan-composer-foot">
+                                    <div class="flex items-center gap-1 min-w-0">
+                                        <button type="button" class="mojan-mini-btn" :disabled="copilot.streaming || copilot.images.length >= 3" @click="$refs.copilotImageInput?.click()" title="上传截图让墨匠看图修样式">发图{{ copilot.images.length ? ' (' + copilot.images.length + ')' : '' }}</button>
+                                        <button type="button" class="mojan-mini-btn" :disabled="copilot.streaming" @click="distillStoryToWorldbook" title="把这段刚聊出的新设定沉淀进世界书">沉淀</button>
+                                        <span class="mojan-composer-hint">{{ copilotModelInfo.error ? '未配置模型' : copilotModelInfo.sourceLabel }}</span>
+                                    </div>
+                                    <div class="flex items-center gap-1.5 flex-shrink-0">
+                                        <button v-if="copilot.messages.length && !copilot.streaming" type="button" class="mojan-mini-btn" @click="clearCopilotMessages">清空</button>
+                                        <button v-if="copilot.streaming" type="button" class="mojan-mini-btn" @click="stopCopilotGeneration">停止</button>
+                                        <button v-else type="button" class="mojan-verify-btn" :disabled="!String(copilot.input || '').trim() && !copilot.images.length" @click="sendCopilotMessage">发送</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <section v-else-if="copilot.tab === 'triggers'" class="mojan-scroll-tab">
+                        <p v-if="!currentStoryBranch.playTriggers?.length" class="text-xs opacity-70 py-4 text-center">这一局还没有记录到本轮触发条目，发一条消息后这里会显示实际带入模型的词条。</p>
+                        <div v-for="hit in (currentStoryBranch.playTriggers || [])" :key="String(hit.id)" class="mojan-row-card">
+                            <div class="mojan-row-main" @click="editorRows.worldInfo.some(r => r.id === hit.id && r.status !== '已删除') && openManualEntry('worldInfo', editorRows.worldInfo.find(r => r.id === hit.id).entry)">
+                                <strong>{{ hit.name || '未命名条目' }}</strong>
+                                <small>命中词：{{ hit.keys?.join('，') || '常驻生效' }}</small>
+                            </div>
+                            <button type="button" class="mojan-mini-btn" @click="askCopilotAboutTrigger(hit)">让墨匠调整</button>
+                        </div>
+                    </section>
+
+                    <section v-else-if="copilot.tab === 'manual'" class="mojan-scroll-tab">
+                        <form v-if="copilot.draft" class="mojan-form" @submit.prevent="savePlayChange('save')">
+                            <template v-if="copilot.manualKind === 'worldInfo'">
+                                <label>条目名称<input v-model="copilot.draft.comment"></label>
+                                <label>触发关键词（逗号分隔）<input v-model="copilot.keys"></label>
+                                <label>设定内容<textarea rows="5" v-model="copilot.draft.content"></textarea></label>
+                                <label>排序权重<input type="number" v-model.number="copilot.draft.order"></label>
+                                <label class="is-check"><input type="checkbox" v-model="copilot.draft.constant"> 常驻生效</label>
+                                <details class="mojan-steps-details">
+                                    <summary>高级触发参数</summary>
+                                    <div class="mojan-form mt-2">
+                                        <label>插入位置<select v-model="copilot.draft.position"><option v-for="pos in worldInfoPositionOptions" :key="pos.value" :value="pos.value">{{ pos.label }}</option></select></label>
+                                        <label>次要关键词<input v-model="copilot.secondaryKeys"></label>
+                                        <label v-for="[key,label] in [['useRegex','正则匹配'],['caseSensitive','区分大小写'],['selective','启用次要关键词'],['useProbability','启用概率']]" :key="key" class="is-check">
+                                            <input type="checkbox" v-model="copilot.draft[key]"> {{ label }}
+                                        </label>
+                                        <label v-for="[key,label] in [['depth','插入深度'],['scanDepth','扫描深度'],['probability','触发概率'],['sticky','持续轮数'],['cooldown','冷却轮数'],['delay','延迟轮数']]" :key="key">
+                                            {{ label }}<input type="number" v-model.number="copilot.draft[key]">
+                                        </label>
+                                    </div>
+                                </details>
+                            </template>
+                            <template v-else-if="copilot.manualKind === 'regexScripts'">
+                                <label>规则名称<input v-model="copilot.draft.name"></label>
+                                <label>匹配表达式<textarea rows="3" v-model="copilot.draft.regex"></textarea></label>
+                                <label>修饰符<input v-model="copilot.draft.flags"></label>
+                                <label>替换为<textarea rows="4" v-model="copilot.draft.replacement"></textarea></label>
+                                <label class="is-check"><input type="checkbox" :value="1" v-model="copilot.draft.placement"> 玩家输入</label>
+                                <label class="is-check"><input type="checkbox" :value="2" v-model="copilot.draft.placement"> 角色输出</label>
+                                <label class="is-check"><input type="checkbox" v-model="copilot.draft.promptOnly" @change="copilot.draft.markdownOnly = false"> 仅影响上下文</label>
+                                <label class="is-check"><input type="checkbox" v-model="copilot.draft.markdownOnly" @change="copilot.draft.promptOnly = false"> 仅影响界面显示</label>
+                            </template>
+                            <template v-else>
+                                <label>模板名称<input v-model="copilot.draft.name"></label>
+                                <label>展示位置<select v-model="copilot.draft.placement"><option value="bottom">消息下方</option><option value="top">消息上方</option></select></label>
+                                <label>模板源码<textarea rows="8" v-model="copilot.draft.htmlTemplate"></textarea></label>
+                            </template>
+                            <label class="is-check"><input type="checkbox" v-model="copilot.draft.enabled"> 启用该条目</label>
+                            <div class="mojan-diff-actions">
+                                <button type="submit" class="mojan-verify-btn" :disabled="copilot.busy">保存试改</button>
+                                <button type="button" class="mojan-mini-btn" @click="copilot.draft = null">返回列表</button>
+                            </div>
+                        </form>
+                        <template v-else>
+                            <div class="mojan-diff-actions">
+                                <button v-for="[k, lbl] in [['worldInfo','世界书'],['regexScripts','正则'],['uiTemplates','界面模板']]" :key="k"
+                                    type="button" :class="['mojan-mini-btn', { 'mojan-verify-btn': copilot.manualKind === k }]"
+                                    @click="copilot.manualKind = k">{{ lbl }}</button>
+                                <button type="button" class="mojan-verify-btn ml-auto" @click="openManualEntry(copilot.manualKind)">+ 新增</button>
+                            </div>
+                            <input v-model="copilot.manualSearch" type="search" class="mojan-search-input" placeholder="按名称、关键词或内容搜索…">
+                            <p v-if="!filteredManualRows.length" class="text-xs opacity-70 py-4 text-center">没有找到匹配条目</p>
+                            <div v-for="r in filteredManualRows" :key="String(r.id)" class="mojan-row-card">
+                                <button type="button" class="mojan-row-main" :disabled="r.status === '已删除'" @click="openManualEntry(copilot.manualKind, r.entry)">
+                                    <strong>{{ r.entry.comment || r.entry.name || '未命名' }} {{ r.status ? '[' + r.status + ']' : '' }}</strong>
+                                    <small>{{ r.entry.enabled === false ? '停用' : '启用' }} {{ r.entry.constant ? '· 常驻' : '' }} {{ r.entry.keys?.join('，') || '' }}</small>
+                                </button>
+                                <button v-if="r.status !== '已删除'" type="button" class="mojan-mini-btn" :disabled="copilot.busy" @click="savePlayChange('delete', r.entry)">删除</button>
+                            </div>
+                        </template>
+                    </section>
+
+                    <section v-else class="mojan-scroll-tab">
+                        <p v-if="!editedRows.length" class="text-xs opacity-70 py-4 text-center">这一局还没有试改改动</p>
+                        <div class="mojan-diff-actions" v-if="editedRows.length">
+                            <button type="button" class="mojan-mini-btn" @click="copilot.selectedChanges = editedRows.map(r => r.kind + ':' + String(r.id))">全选</button>
+                            <button type="button" class="mojan-mini-btn" @click="copilot.selectedChanges = []">取消全选</button>
+                            <span class="text-xs">已选 {{ copilot.selectedChanges.length }} 项</span>
+                        </div>
+                        <div v-for="r in editedRows" :key="r.kind + '-' + r.id" class="mojan-row-card">
+                            <input type="checkbox" v-model="copilot.selectedChanges" :value="r.kind + ':' + String(r.id)" :aria-label="'选择试改：' + (r.entry.comment || r.entry.name || r.id)">
+                            <div class="mojan-row-main">
+                                <strong>{{ r.kind === 'worldInfo' ? '世界书' : r.kind === 'cardFields' ? '人物卡' : (r.kind === 'uiTemplates' ? '界面模板' : '正则') }} · {{ r.entry.comment || r.entry.name || '未命名' }}</strong>
+                                <small>状态：{{ r.status }}</small>
+                            </div>
+                        </div>
+                        <label class="flex items-center gap-2 text-xs pt-2">
+                            <input type="checkbox" v-model="copilot.syncToMojanOnMerge"> 定稿合并时自动同步回写墨匠工程（未绑定时自动建联）
+                        </label>
+                        <div class="mojan-diff-actions pt-1">
+                            <button type="button" class="mojan-verify-btn" :disabled="copilot.busy || !copilot.selectedChanges.length" @click="savePlayChange('mergeSelected')">应用勾选项</button>
+                            <button type="button" class="mojan-mini-btn" :disabled="copilot.busy || !editedRows.length" @click="savePlayChange('merge')">定稿合并回原卡</button>
+                            <p class="text-xs opacity-70">逐项定稿后，未选项继续留作本局试改；已定稿内容保存在原卡快照中。</p>
+                            <button type="button" class="mojan-mini-btn" :disabled="copilot.busy || !patch?.history?.length" @click="savePlayChange('undo')">撤销上一步</button>
+                            <button type="button" class="mojan-mini-btn" :disabled="copilot.busy || !patch" @click="savePlayChange('discard')">丢弃试改</button>
+                        </div>
+                        <div class="mojan-diff-actions pt-1">
+                            <button type="button" class="mojan-mini-btn" :disabled="!canRerollLastFloor || isConversationBusy" @click="rerollLastFloorWithPatch">按当前试改重抽上一楼</button>
+                            <button type="button" class="mojan-mini-btn" :disabled="!chatHistory.length" @click="refreshFloorDisplay()">原地刷新末楼显示</button>
+                        </div>
+                        <details v-if="currentCharacter.versions?.length" class="mojan-steps-details mt-2">
+                            <summary class="flex items-center justify-between gap-2">
+                                <span>原卡快照历史 ({{ currentCharacter.versions.length }})</span>
+                                <button type="button" @click.stop.prevent="clearCharacterVersionSnapshots"
+                                    data-clear-version-snapshots
+                                    class="text-[11px] font-semibold text-rose-500 hover:text-rose-600 px-1.5 py-0.5 rounded hover:bg-rose-500/10">
+                                    清空全部
+                                </button>
+                            </summary>
+                            <div v-for="(v, vIdx) in currentCharacter.versions" :key="'ver-' + v.version + '-' + vIdx"
+                                class="flex items-center justify-between gap-2 text-xs opacity-85 mt-1.5 py-0.5 border-b border-black/5 last:border-0">
+                                <span class="min-w-0 truncate">v{{ v.version }} · {{ v.name }} · 世界书 {{ v.worldInfo?.length || 0 }} 条 · 正则 {{ v.regexScripts?.length || 0 }} 条</span>
+                                <button type="button" @click.stop="deleteCharacterVersionSnapshot(vIdx)"
+                                    :data-delete-version-snapshot="vIdx"
+                                    class="shrink-0 text-[11px] text-rose-500 hover:text-rose-600 px-1.5 py-0.5 rounded hover:bg-rose-500/10">
+                                    删除
+                                </button>
+                            </div>
+                        </details>
+                    </section>
+                </aside>
+
+                <button v-if="copilot.open && currentStoryBranch && copilot.mobileSheet === 'minimized'"
+                    type="button" class="mojan-mobile-pill" @click="setCopilotMobileSheet('half')">
+                    <span>墨匠副驾</span>
+                    <span v-if="editedRows.length" class="opacity-75">· {{ editedRows.length }}项试改</span>
+                </button>
 
             </div>
 
@@ -1859,6 +2161,18 @@
                             </div>
                         </div>
                     </div>
+
+                    <section class="settings-card" id="copilot-api-settings" aria-label="副驾独立接口设置">
+                        <div class="settings-card__header"><h3>墨匠副驾 · 独立接口设置</h3></div>
+                        <form class="settings-card__body space-y-3" @submit.prevent="saveCopilotApiSettings">
+                            <label class="block settings-label">API 地址<input v-model="copilotApiSettings.base" type="url" class="settings-control mt-1" placeholder="https://example.com/v1"></label>
+                            <label class="block settings-label">API Key<secret-input v-model="copilotApiSettings.key" input-class="settings-control mt-1" placeholder="仅用于墨匠副驾"></secret-input></label>
+                            <label class="block settings-label">副驾模型<input v-model="copilotApiSettings.model" class="settings-control mt-1" placeholder="模型 ID"></label>
+                            <label class="block settings-label">可选模型列表<textarea v-model="copilotApiSettings.modelsText" rows="3" class="settings-control mt-1" placeholder="每行一个模型 ID"></textarea></label>
+                            <div class="flex gap-2 items-center"><button type="submit" class="settings-action">保存副驾设置</button><span v-if="copilotApiSaved" role="status">已保存</span></div>
+                            <p class="text-xs text-gray-500">在副驾顶部选择“墨匠模型”使用这条独立线路；选择“聊天模型”跟随聊天配置。</p>
+                        </form>
+                    </section>
 
                     <!-- API Settings - Optimized UI -->
                     <div class="settings-card">
@@ -4068,7 +4382,7 @@
         (function (stamp) {
             var names = ['custom-image-api', 'background-reasoning', 'image-job-queue', 'built-in-content', 'core-utils', 'api-utils', 'embedding-cache', 'memory-index', 'ui-field-index', 'data-services', 'runtime-services',
                 'worldinfo-tool', 'chat-notes', 'chat-navigator', 'chat-export-full', 'spot-image', 'image-advanced',
-                'cloud-backup', 'update-check', 'ui-components', 'role-slots', 'side-tasks', 'sync-merge', 'cloud-sync', 'mojan-native', 'copilot-integration', 'app'];
+                'cloud-backup', 'update-check', 'ui-components', 'role-slots', 'side-tasks', 'sync-merge', 'cloud-sync', 'copilot-project-links', 'play-edit', 'mojan-copilot', 'copilot-selection', 'app'];
             var boot = function () {
                 names.forEach(function (name) {
                     var el = document.createElement('script');

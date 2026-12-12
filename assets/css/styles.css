@@ -1698,6 +1698,8 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     transition: color var(--dur-1) ease, background-color var(--dur-1) ease, transform var(--dur-2) var(--ease-out);
 }
 .message-action-button { width: 1.75rem; }
+.message-action-button.message-action-button--labeled { width: auto; gap: 0.25rem; padding: 0 0.5rem; white-space: nowrap; }
+.message-action-label { font-size: 0.625rem; line-height: 1; white-space: nowrap; }
 .message-style-filter-button { gap: 0.25rem; padding: 0 0.5rem; font-size: 0.625rem; font-weight: 700; white-space: nowrap; }
 .message-action-button:is(:hover, :focus),
 .message-style-filter-button.is-active { color: var(--c-accent-text); background: rgb(var(--primary-500) / 0.12); outline: none; }

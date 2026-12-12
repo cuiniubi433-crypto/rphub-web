@@ -1,0 +1,811 @@
+/* MyRP x Mojan Copilot ("边玩边改 · 墨匠副驾") Native Light & Dark Theme Styles */
+
+.chat-view-root {
+    --mc-bg: #ffffff;
+    --mc-surface: #f8fafc;
+    --mc-surface-2: #f1f5f9;
+    --mc-border: rgba(15, 23, 42, 0.11);
+    --mc-text: #0f172a;
+    --mc-muted: #64748b;
+    --mc-accent: rgb(var(--primary-500, 99 102 241));
+    --mc-accent-soft: rgb(var(--primary-500, 99 102 241) / 0.12);
+    --mc-user-bg: rgb(var(--primary-500, 99 102 241));
+    --mc-user-text: #ffffff;
+    --mc-diff-del-bg: rgba(239, 68, 68, 0.08);
+    --mc-diff-del-text: #b91c1c;
+    --mc-diff-add-bg: rgba(16, 185, 129, 0.1);
+    --mc-diff-add-text: #047857;
+    --mc-shadow: -8px 0 32px rgba(15, 23, 42, 0.08);
+}
+
+html.dark .chat-view-root,
+html[data-theme="dark"] .chat-view-root,
+.dark .chat-view-root {
+    --mc-bg: #13161d;
+    --mc-surface: #1b1f29;
+    --mc-surface-2: #242a37;
+    --mc-border: rgba(255, 255, 255, 0.11);
+    --mc-text: #f1f5f9;
+    --mc-muted: #94a3b8;
+    --mc-accent: rgb(var(--primary-400, 129 140 248));
+    --mc-accent-soft: rgb(var(--primary-400, 129 140 248) / 0.18);
+    --mc-user-bg: rgb(var(--primary-600, 79 70 229));
+    --mc-user-text: #ffffff;
+    --mc-diff-del-bg: rgba(239, 68, 68, 0.14);
+    --mc-diff-del-text: #fca5a5;
+    --mc-diff-add-bg: rgba(16, 185, 129, 0.16);
+    --mc-diff-add-text: #6ee7b7;
+    --mc-shadow: -10px 0 36px rgba(0, 0, 0, 0.45);
+}
+
+.chat-view-root.is-copilot-resizing {
+    user-select: none;
+}
+
+.mojan-copilot-resizer {
+    width: 6px;
+    flex-shrink: 0;
+    cursor: col-resize;
+    background: transparent;
+    border-left: 1px solid var(--mc-border);
+    transition: background-color 0.15s ease;
+    position: relative;
+    z-index: 28;
+}
+
+.mojan-copilot-resizer:hover,
+.chat-view-root.is-copilot-resizing .mojan-copilot-resizer {
+    background: var(--mc-accent-soft);
+}
+
+.mojan-copilot-pane {
+    position: relative;
+    flex-shrink: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--mc-bg);
+    color: var(--mc-text);
+    box-shadow: var(--mc-shadow);
+    z-index: 42;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.mojan-copilot-grabber {
+    display: none;
+}
+
+.mojan-copilot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: max(10px, env(safe-area-inset-top)) 12px 8px;
+    border-bottom: 1px solid var(--mc-border);
+    background: var(--mc-bg);
+    flex-shrink: 0;
+}
+
+.mojan-copilot-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+
+.mojan-copilot-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--mc-accent-soft);
+    color: var(--mc-accent);
+    font-size: 13px;
+    font-weight: 800;
+    flex-shrink: 0;
+}
+
+.mojan-copilot-title strong {
+    display: block;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+}
+
+.mojan-copilot-title small {
+    display: block;
+    font-size: 11px;
+    line-height: 1.25;
+    color: var(--mc-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mojan-copilot-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+}
+
+.mojan-copilot-model-select {
+    max-width: 132px;
+    height: 28px;
+    padding: 0 7px;
+    border-radius: 8px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    color: var(--mc-text);
+    font-size: 11.5px;
+    font-weight: 600;
+    outline: none;
+}
+
+.mojan-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border-radius: 8px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    color: var(--mc-text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.mojan-icon-btn:hover {
+    background: var(--mc-surface-2);
+}
+
+.mojan-copilot-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    flex-shrink: 0;
+    overflow-x: auto;
+}
+
+.mojan-tab-btn {
+    flex: 1;
+    min-width: fit-content;
+    padding: 5px 8px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mc-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.15s ease;
+}
+
+.mojan-tab-btn.is-active {
+    background: var(--mc-bg);
+    color: var(--mc-accent);
+    border-color: var(--mc-border);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+.mojan-status-banner {
+    margin: 8px 10px 0;
+    padding: 7px 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    line-height: 1.45;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    flex-shrink: 0;
+}
+
+.mojan-status-banner.is-error {
+    background: var(--mc-diff-del-bg);
+    color: var(--mc-diff-del-text);
+    border-color: rgba(239, 68, 68, 0.25);
+}
+
+.mojan-status-banner.is-warn {
+    background: rgba(245, 158, 11, 0.12);
+    color: #b45309;
+}
+
+html.dark .mojan-status-banner.is-warn,
+html[data-theme="dark"] .mojan-status-banner.is-warn {
+    color: #fcd34d;
+}
+
+.mojan-copilot-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.mojan-chat-stream {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.mojan-empty-guide {
+    padding: 14px;
+    border-radius: 12px;
+    background: var(--mc-surface);
+    border: 1px dashed var(--mc-border);
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--mc-muted);
+}
+
+.mojan-empty-guide strong {
+    display: block;
+    color: var(--mc-text);
+    font-size: 13.5px;
+    margin-bottom: 4px;
+}
+
+.mojan-quick-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.mojan-quick-pill {
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-bg);
+    color: var(--mc-text);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mojan-quick-pill:hover {
+    border-color: var(--mc-accent);
+    color: var(--mc-accent);
+    background: var(--mc-accent-soft);
+}
+
+.mojan-focus-bar {
+    margin: 8px 10px 0;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--mc-accent-soft);
+    background: var(--mc-accent-soft);
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
+.mojan-focus-bar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 700;
+    color: var(--mc-accent);
+}
+
+.mojan-focus-bar-snippet {
+    margin-top: 3px;
+    color: var(--mc-muted);
+    font-size: 11.5px;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+
+.mojan-msg {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 100%;
+}
+
+.mojan-msg.is-user {
+    align-items: flex-end;
+}
+
+.mojan-msg-bubble {
+    padding: 9px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-width: 94%;
+    background: var(--mc-surface);
+    border: 1px solid var(--mc-border);
+    color: var(--mc-text);
+}
+
+.mojan-msg.is-user .mojan-msg-bubble {
+    background: var(--mc-user-bg);
+    color: var(--mc-user-text);
+    border-color: transparent;
+}
+
+.mojan-msg.is-error .mojan-msg-bubble {
+    background: var(--mc-diff-del-bg);
+    color: var(--mc-diff-del-text);
+}
+
+.mojan-steps-details {
+    width: 100%;
+    border-radius: 10px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    padding: 6px 9px;
+    font-size: 11.5px;
+}
+
+.mojan-steps-details summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--mc-muted);
+    list-style: none;
+}
+
+.mojan-step-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0;
+    border-top: 1px dashed var(--mc-border);
+    margin-top: 4px;
+}
+
+.mojan-step-status {
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
+
+.mojan-step-status.is-done { color: var(--mc-diff-add-text); }
+.mojan-step-status.is-error { color: var(--mc-diff-del-text); }
+.mojan-step-status.is-running { color: var(--mc-accent); }
+
+.mojan-diff-card {
+    width: 100%;
+    border-radius: 11px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    padding: 9px 10px;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.mojan-diff-card.is-undone {
+    opacity: 0.58;
+}
+
+.mojan-diff-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 700;
+}
+
+.mojan-diff-before,
+.mojan-diff-after {
+    padding: 5px 8px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 92px;
+    overflow-y: auto;
+}
+
+.mojan-diff-before {
+    background: var(--mc-diff-del-bg);
+    color: var(--mc-diff-del-text);
+}
+
+.mojan-diff-after {
+    background: var(--mc-diff-add-bg);
+    color: var(--mc-diff-add-text);
+}
+
+.mojan-diff-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.mojan-verify-btn {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: none;
+    background: var(--mc-accent);
+    color: #fff;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.mojan-verify-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.mojan-mini-btn {
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-bg);
+    color: var(--mc-text);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.mojan-mini-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+}
+
+.mojan-composer {
+    padding: 8px 10px max(10px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--mc-border);
+    background: var(--mc-bg);
+    flex-shrink: 0;
+}
+
+.mojan-composer-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: 12px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+}
+
+.mojan-composer-box textarea {
+    width: 100%;
+    resize: none;
+    border: 0;
+    background: transparent;
+    color: var(--mc-text);
+    font-size: 13px;
+    line-height: 1.45;
+    outline: none;
+    min-height: 44px;
+    max-height: 130px;
+}
+
+.mojan-composer-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.mojan-composer-hint {
+    font-size: 11px;
+    color: var(--mc-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mojan-scroll-tab {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px 12px max(16px, env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.mojan-row-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+}
+
+.mojan-row-main {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    cursor: pointer;
+}
+
+.mojan-row-main strong {
+    display: block;
+    font-size: 12.5px;
+    color: var(--mc-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mojan-row-main small {
+    display: block;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--mc-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mojan-form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.mojan-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mc-text);
+}
+
+.mojan-form label.is-check {
+    flex-direction: row;
+    align-items: center;
+    gap: 7px;
+}
+
+.mojan-form input:not([type="checkbox"]),
+.mojan-form textarea,
+.mojan-form select,
+.mojan-search-input {
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+    color: var(--mc-text);
+    font-size: 12.5px;
+    outline: none;
+}
+
+.mojan-mobile-pill {
+    display: none;
+}
+
+.mojan-mobile-only {
+    display: none;
+}
+
+@media (max-width: 900px) {
+    .mojan-copilot-resizer {
+        display: none;
+    }
+
+    .mojan-mobile-only {
+        display: inline-flex;
+    }
+
+    .mojan-desktop-only {
+        display: none;
+    }
+
+    .mojan-copilot-pane {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        top: auto;
+        width: 100% !important;
+        border-radius: 18px 18px 0 0;
+        border-top: 1px solid var(--mc-border);
+        box-shadow: 0 -10px 36px rgba(15, 23, 42, 0.22);
+        transition: height 0.22s ease;
+    }
+
+    .mojan-copilot-pane.is-sheet-half {
+        height: 56dvh;
+    }
+
+    .mojan-copilot-pane.is-sheet-full {
+        height: 92dvh;
+    }
+
+    .mojan-copilot-pane.is-sheet-minimized {
+        display: none;
+    }
+
+    .mojan-copilot-grabber {
+        display: flex;
+        justify-content: center;
+        padding: 7px 0 2px;
+        flex-shrink: 0;
+        cursor: pointer;
+    }
+
+    .mojan-copilot-grabber span {
+        width: 38px;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--mc-border);
+    }
+
+    .mojan-copilot-head {
+        padding-top: 4px;
+    }
+
+    .mojan-mobile-pill {
+        position: fixed;
+        right: 16px;
+        bottom: calc(114px + env(safe-area-inset-bottom));
+        z-index: 44;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 13px;
+        border-radius: 999px;
+        border: 1px solid var(--mc-border);
+        background: var(--mc-bg);
+        color: var(--mc-text);
+        font-size: 12.5px;
+        font-weight: 700;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+        cursor: pointer;
+    }
+}
+
+/* Phase 2: Hot-update bar, global rules bar, multimodal screenshot composer & bubbles */
+.mojan-hot-update-bar {
+    position: relative;
+    z-index: 25;
+    margin: 56px 12px 0;
+    padding: 9px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--mc-accent-soft);
+    background: var(--mc-bg);
+    color: var(--mc-text);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.mojan-hot-update-info {
+    min-width: 0;
+    flex: 1;
+}
+
+.mojan-hot-update-info strong {
+    display: block;
+    font-size: 12.5px;
+    color: var(--mc-accent);
+}
+
+.mojan-hot-update-info small {
+    display: block;
+    font-size: 11px;
+    color: var(--mc-muted);
+}
+
+.mojan-hot-update-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.mojan-global-rules-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 12px;
+    border-bottom: 1px solid var(--mc-border);
+    background: var(--mc-surface-2);
+    font-size: 11px;
+    color: var(--mc-muted);
+    flex-shrink: 0;
+}
+
+.mojan-global-rules-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mojan-global-rules-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: 600;
+    color: var(--mc-text);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.mojan-pending-images {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 6px;
+    flex-wrap: wrap;
+}
+
+.mojan-pending-img-item {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--mc-border);
+    background: var(--mc-surface);
+}
+
+.mojan-pending-img-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.mojan-pending-img-del {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    border: 0;
+    background: rgba(15, 23, 42, 0.72);
+    color: #fff;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.mojan-msg-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: 94%;
+}
+
+.mojan-msg-images img {
+    width: 92px;
+    height: 92px;
+    object-fit: cover;
+    border-radius: 9px;
+    border: 1px solid var(--mc-border);
+}
