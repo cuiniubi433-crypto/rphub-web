@@ -6499,7 +6499,12 @@ const app = createApp({
             modelSelectionTarget.value = target;
             const selectorRole = getModelSelectorRole(target);
             modelSelectorRole.value = selectorRole;
-            if (!roleModelLists[selectorRole].length) {
+            // Slots created by dynamic channel configuration may not have been fetched yet.
+            // Keep the selector resilient when that role has no list in the reactive map.
+            const roleModels = Array.isArray(roleModelLists[selectorRole])
+                ? roleModelLists[selectorRole]
+                : (roleModelLists[selectorRole] = []);
+            if (!roleModels.length) {
                 availableModels.value = [];
                 const roleConfig = getChannelConfig(selectorRole);
                 if (roleConfig.apiUrl && roleConfig.apiKey) {
@@ -6507,7 +6512,7 @@ const app = createApp({
                     fetchModels(false, selectorRole);
                 }
             } else {
-                availableModels.value = roleModelLists[selectorRole];
+                availableModels.value = roleModels;
             }
             if (target === 'memoryEmbeddingModel') {
                 activeModelTag.value = 'all';
@@ -13762,7 +13767,14 @@ const showFatal = (error) => {
     };
     document.body.appendChild(box);
 };
-app.config.errorHandler = (error) => { console.error('[RPHub]', error); showFatal(error); };
+app.config.errorHandler = (error, _instance, info) => {
+    console.error('[RPHub]', info || 'Vue error', error);
+    if (/event handler/i.test(String(info || ''))) {
+        window.__rphubToast?.(`操作失败：${error?.message || error}`, 'error', 5000);
+        return;
+    }
+    showFatal(error);
+};
 window.addEventListener('unhandledrejection', (event) => { console.error('[RPHub:rejection]', event.reason); });
 window.addEventListener('error', (event) => { if (event?.error) showFatal(event.error); });
 app.mount('#app');

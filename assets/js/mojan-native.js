@@ -52,6 +52,7 @@
         const head=realDocument.createElement('div');head.className='mc-head';
         const body=realDocument.createElement('div');body.className='mc-body';
         docRoot.append(head,body);
+        docRoot.dataset.panelVisible='true';
         const style=realDocument.createElement('style');
         style.textContent=':host{font:14px/1.5 system-ui,sans-serif;color:#252422;background:#f3ede1;display:block}.mc-host-header{height:52px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:7px 12px;background:rgba(248,244,235,.96);border-bottom:1px solid #d6cabb;position:absolute;inset:0 0 auto;z-index:20000}.mc-host-header span{flex:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mc-host-header button{min-height:38px;border:1px solid #cabcaa;background:#fff8ef;border-radius:9px;padding:5px 10px;cursor:pointer}.mc-document{position:absolute;inset:52px 0 0;overflow:auto}.mc-body{position:relative;min-height:100%;margin:0}#lh-agent{position:fixed!important;top:52px!important;bottom:0!important;height:calc(100dvh - 52px)!important}.mc-body>style{display:none}@media(max-width:600px){.mc-host-header{height:88px;flex-wrap:wrap;align-content:center;gap:4px}.mc-host-header strong{font-size:13px}.mc-host-header span{flex-basis:65%;font-size:10px}.mc-host-header button{font-size:11px;min-height:34px}.mc-document{top:88px}#lh-agent{top:88px!important;height:calc(100dvh - 88px)!important}}';
         const embedStyle=realDocument.createElement('style');
@@ -174,8 +175,8 @@
             const run=new Function('scope','with(scope){return (function(){\n'+source+'\n}).call(window);}\n//# sourceURL=mojan-native/'+name);
             return run(proxyWindow);
         };
-        const show=()=>{if(destroyed)return;const target=currentOptions.getMountTarget?.();if(target&&host.parentNode!==target)target.append(host);host.hidden=false;host.style.display='block';measure();status.textContent=linkedProject?'已绑定当前对话':'正在准备完整引擎…';};
-        const hide=()=>{if(destroyed||host.hidden)return;for(const dialog of shadow.querySelectorAll('dialog[open]')){try{dialog.close?.();}catch{}dialog.removeAttribute('open');}host.hidden=true;host.style.display='none';currentOptions.onClose?.();};
+        const show=()=>{if(destroyed)return;const target=currentOptions.getMountTarget?.();if(target&&host.parentNode!==target)target.append(host);host.hidden=false;host.style.display='block';docRoot.dataset.panelVisible='true';measure();shadow.dispatchEvent(new realWindow.CustomEvent('mojan-panel-visibility',{detail:{visible:true}}));status.textContent=linkedProject?'已绑定当前对话':'正在准备完整引擎…';};
+        const hide=()=>{if(destroyed||host.hidden)return;for(const dialog of shadow.querySelectorAll('dialog[open]')){try{dialog.close?.();}catch{}dialog.removeAttribute('open');}host.hidden=true;host.style.display='none';docRoot.dataset.panelVisible='false';shadow.dispatchEvent(new realWindow.CustomEvent('mojan-panel-visibility',{detail:{visible:false}}));currentOptions.onClose?.();};
         header.querySelector('[data-mc-close]').onclick=hide;
         // 桌面按 ESC、手机按返回键都走同一条关闭路径
         const onKeyDown=event=>{if(event.key==='Escape'&&!host.hidden&&!shadow.querySelector('dialog[open]')){event.preventDefault();hide();}};
