@@ -108,9 +108,6 @@
         syncOnHide: true,
         lastSyncAt: 0,
         lastSyncDirection: '',
-        davUrl: 'https://dav.jianguoyun.com/dav/',
-        davUser: '', davPass: '', davDir: 'RP Hub', davPassword: '',
-        davConfigured: false, davDirty: false, davLastUploadAt: 0, davBusy: false, davMessage: '', davUpdatedAt: 0,
         deviceName: '',
         pendingChanges: false,
         lastSyncError: '',
@@ -469,8 +466,7 @@
     };
 
     // 上一次收集到的内容指纹，用来算「这趟变了多少」。
-    // 必须按「分组 + 角色范围」分别记：否则 Gist / WebDAV / 自动同步各跑一次
-    // 就会把基线互相覆盖，变化项统计全错。
+    // 必须按「分组 + 角色范围」分别记：不同同步范围不能互相覆盖基线。
     const fingerprintBaselines = new Map();
     const baselineKeyOf = (group, characterUuids) => group + '|' +
         (Array.isArray(characterUuids) && characterUuids.length ? characterUuids.slice().sort().join(',') : '*');
@@ -1012,7 +1008,6 @@
 
     const buildEnvelope = async (snapshot, passwordOverride) => {
         snapshot = stripSyncCache(snapshot);
-        // WebDAV 卡片有自己的密码框；没传就用通道通用的同步密码。
         const password = passwordOverride !== undefined ? String(passwordOverride || '') : currentPassword();
         if (password) return encryptSnapshot(snapshot, password);
         // 平台云不走 Git，数据存在当前登录账号名下，RLS 已做账号隔离。
@@ -1043,7 +1038,7 @@
             return JSON.parse(new TextDecoder().decode(unpacked));
         }
         const password = passwordOverride !== undefined ? String(passwordOverride || '') : currentPassword();
-        if (!password) throw new Error('这份云端数据设了同步密码，请先填入 WebDAV 同步密码');
+        if (!password) throw new Error('这份云端数据设了同步密码，请先填入同步密码');
         return decryptSnapshot(envelope, password);
     };
 
@@ -1933,6 +1928,10 @@
 
     const gistChangeRevision = { chat: 0, settings: 0 };
     const gistGroupsFor = group => group === 'all' ? SYNC_GROUPS : [group];
+    // 统计快照里有多少条聊天消息（含各分支）：Gist 上传/恢复的成功提示要用它。
+    const countChat = snapshot => (snapshot?.entries || []).reduce((count, entry) => (
+        entry?.name === 'chat' && Array.isArray(entry.value) ? count + entry.value.length : count
+    ), 0);
     let prepareChatSync = async () => true;
     const gistUpload = async ({ silent = false, group = 'all' } = {}) => runBusy(`正在上传 ${GROUP_LABEL[group]}`, async (report) => {
         const config = loadConfig();
@@ -2256,10 +2255,6 @@
 
     // 本地有任何保存就标记待同步，自动同步只在有改动时才上传
     const markDirty = (group = 'all') => {
-        if (state.davConfigured) {
-            state.davDirty = true;
-            try { scheduleDavUpload(); } catch (_) { }
-        }
         const active = syncActive();
         if (!active && !(state.provider === 'gist' && state.configured)) return;
         gistGroupsFor(group).forEach(name => {
@@ -2297,7 +2292,6 @@
 
     document.addEventListener('visibilitychange', () => {
         onHide();
-        if (document.visibilityState === 'hidden') davAutoUpload();
     });
     window.addEventListener('pagehide', () => {
         if (!state.syncOnHide || state.busy) return;
@@ -2369,55 +2363,6 @@
     })();
 
 
-    // ── WebDAV（坚果云等）：不依赖平台账号，网页版受 CORS 限制，APK 里走原生 HTTP ──
-    const DAV_KEY = 'rphub_dav_config';
-    const loadDav = async () => {
-        try { const v = await storage().getStoredValue(DAV_KEY); if (v && v.user) return v; } catch (_) { }
-        try { return JSON.parse(localStorage.getItem(DAV_KEY) || 'null') || {}; } catch (_) { return {}; }
-    };
-    const saveDav = cfg => {
-        try { localStorage.setItem(DAV_KEY, JSON.stringify(cfg)); } catch (_) { }
-        try { storage().setStoredValue(DAV_KEY, cfg, { clone: false }).catch(() => { }); } catch (_) { }
-    };
-    const davAuth = () => 'Basic ' + btoa(`${state.davUser}:${state.davPass}`);
-    const davBase = () => {
-        const dir = String(state.davDir || '').replace(/^\/+|\/+$/g, '');
-        return `${String(state.davUrl || '').replace(/\/+$/, '')}/${dir ? encodeURI(dir) + '/' : ''}`;
-    };
-    const davHeaders = (extra = {}) => ({ Authorization: davAuth(), 'User-Agent': 'RP-Hub', ...extra });
-    // 原生 HTTP 只允许标准方法，MKCOL/PROPFIND 会被拒；目录请先在坚果云里建好。
-    // 原生 HTTP 走 Capacitor 插件，绕开 WebView 的 CORS；网页版退回 fetch。
-    // 坚果云把分片标成 application/octet-stream，原生 HTTP 的文本模式会解码错。
-    // 统一按字节读，再手动 UTF-8 解码，兼容 ArrayBuffer / number[] / base64 字符串。
-    const davToBytes = (data) => {
-        if (data instanceof ArrayBuffer) return new Uint8Array(data);
-        if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-        if (Array.isArray(data)) return new Uint8Array(data);
-        if (typeof data === 'string') {
-            try {
-                const bin = atob(data);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-                return bytes;
-            } catch (_) { return new TextEncoder().encode(data); }
-        }
-        return new Uint8Array();
-    };
-    const davBytesToText = data => new TextDecoder().decode(davToBytes(data));
-    const davRequest = async (url, { method = 'GET', body = null, headers = {}, responseType = 'text', binaryText = false } = {}) => {
-        const http = window.Capacitor?.Plugins?.CapacitorHttp;
-        if (http?.request) {
-            const rt = binaryText ? 'arraybuffer' : responseType;
-            const res = await http.request({ url, method, headers, data: body ?? undefined, responseType: rt, connectTimeout: 30000, readTimeout: 180000 });
-            const text = binaryText ? davBytesToText(res.data) : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? ''));
-            return { status: res.status, ok: res.status >= 200 && res.status < 300, text, bytes: binaryText ? davToBytes(res.data) : null, headers: res.headers || {} };
-        }
-        const res = await fetch(url, { method, headers, body: body ?? undefined });
-        return { status: res.status, ok: res.ok, text: await res.text(), headers: { ETag: res.headers.get('ETag') } };
-    };
-
-    const davEnsureDir = async () => { };
-    const davFileName = group => `rphub-${group}.json`;
     // 上传前把大头像压小：data URL 原样上传能把快照撑到几 MB
     const shrinkAvatars = async snapshot => {
         const chars = (snapshot.entries || []).find(entry => entry.name === 'characters' && entry.id == null);
@@ -2448,216 +2393,11 @@
         return snapshot;
     };
 
-    // 更新：坚果云放 rphub-latest.json（{"version":"2026-11-21.19","file":"rphub.apk"}）和 APK
-    const davCheckUpdate = async () => {
-        const current = document.querySelector('meta[name="rphub-build"]')?.content || '';
-        state.davMessage = '正在检查更新…';
-        try {
-            const res = await davRequest(`${davBase()}rphub-latest.json`, { headers: davHeaders() });
-            if (!res.ok) { state.davMessage = '云端没有版本文件'; return; }
-            const info = JSON.parse(res.text);
-            if (!info.version || info.version === current) { state.davMessage = `已是最新（${current}）`; return; }
-            state.davMessage = `发现新版 ${info.version}，正在下载…`;
-            const apk = await davRequest(`${davBase()}${info.file || 'rphub.apk'}`, { headers: davHeaders(), responseType: 'blob' });
-            if (!apk.ok) { state.davMessage = `下载失败（${apk.status}）`; return; }
-            const plugin = window.Capacitor?.Plugins?.ApkInstaller;
-            if (!plugin) { state.davMessage = '当前版本不支持自动安装，请到坚果云手动安装'; return; }
-            await plugin.install({ fileName: `rphub-${info.version}.apk`, base64: apk.text });
-            state.davMessage = '已交给系统安装，按提示允许安装即可';
-        } catch (error) {
-            state.davMessage = error.message || '检查更新失败';
-        }
-    };
-
-    const countChat = snapshot => (snapshot?.entries || []).reduce((count, entry) => (
-        entry?.name === 'chat' && Array.isArray(entry.value) ? count + entry.value.length : count
-    ), 0);
-
-    const davUpload = async (group = 'all', { silent = false } = {}) => {
-        davSave({});
-        if (!state.davUser || !state.davPass) throw new Error('先填 WebDAV 账号和应用密码');
-        state.davBusy = true;
-        try {
-            const snapshot = await shrinkAvatars(await collectSnapshot(() => { }, group));
-            const envelope = await buildEnvelope(snapshot, state.davPassword);
-            envelope.device = state.deviceName;
-            envelope.uploadedAt = new Date().toISOString();
-            const text = JSON.stringify(envelope);
-            const CHUNK = 1024 * 1024;
-            const parts = Math.max(1, Math.ceil(text.length / CHUNK));
-            for (let i = 0; i < parts; i += 1) {
-                const piece = text.slice(i * CHUNK, (i + 1) * CHUNK);
-                const r = await davRequest(`${davBase()}rphub-${group}.part${i + 1}`, {
-                    method: 'PUT', headers: davHeaders({ 'Content-Type': 'text/plain' }), body: piece
-                });
-                if (!r.ok) throw new Error(`第 ${i + 1}/${parts} 片上传失败（${r.status}）${r.status === 409 ? '：请先在坚果云建好文件夹' : ''}`);
-            }
-            const put = await davRequest(davBase() + davFileName(group), {
-                method: 'PUT', headers: davHeaders({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify({ v: 1, parts, size: text.length, updatedAt: new Date().toISOString(), device: state.deviceName })
-            });
-            // 这次片数比上次少时，把多出来的旧片删掉，否则会一直堆在网盘里
-            let misses = 0;
-            for (let i = parts + 1; i <= parts + 40 && misses < 2; i += 1) {
-                const del = await davRequest(`${davBase()}rphub-${group}.part${i}`, { method: 'DELETE', headers: davHeaders() });
-                misses = (del.status === 404 || del.status === 409) ? misses + 1 : 0;
-            }
-            if (put.status === 409 || put.status === 404) throw new Error('文件夹不存在：先在坚果云里建一个 RPHub 文件夹');
-            if (!put.ok) throw new Error(`清单写入失败（${put.status}）`);
-            state.davUpdatedAt = Date.now();
-            state.davMessage = `已上传 ${parts} 片 · ${(text.length / 1024).toFixed(0)} KB · 聊天 ${countChat(snapshot)} 楼`;
-            state.davDirty = false;
-            markGroup(group, { dirty: false, at: Date.now(), direction: 'upload', error: '' });
-            if (!silent) setMessage('success', `WebDAV 已上传${GROUP_LABEL[group]}`);
-            return { uploaded: snapshot.entries.length };
-        } catch (error) {
-            state.davMessage = error.message;
-            throw error;
-        } finally {
-            state.davBusy = false;
-        }
-    };
-
-    const davPull = async (group = 'all') => {
-        davSave({});
-        if (!state.davUser || !state.davPass) throw new Error('先填 WebDAV 账号和应用密码');
-        const res = await davRequest(davBase() + davFileName(group), { headers: davHeaders(), binaryText: true });
-        if (res.status === 409 || res.status === 404) throw new Error('坚果云上没找到文件：确认文件夹已建好，并在另一台设备上传过');
-        if (!res.ok) throw new Error(`读取失败（${res.status}）`);
-        const meta = JSON.parse(res.text);
-        let envelope = meta;
-        if (meta && meta.parts) {
-            const buffers = [];
-            let totalBytes = 0;
-            for (let i = 1; i <= meta.parts; i += 1) {
-                state.davMessage = `正在读取第 ${i}/${meta.parts} 片…`;
-                const part = await davRequest(`${davBase()}rphub-${group}.part${i}`, { headers: davHeaders(), binaryText: true });
-                if (!part.ok) throw new Error(`第 ${i}/${meta.parts} 片读取失败（${part.status}）`);
-                const bytes = part.bytes || davToBytes(part.text);
-                buffers.push(bytes);
-                totalBytes += bytes.length;
-            }
-            state.davMessage = '分片已收齐，正在解码…';
-            const all = new Uint8Array(totalBytes);
-            let offset = 0;
-            buffers.forEach(buffer => { all.set(buffer, offset); offset += buffer.length; });
-            const joined = new TextDecoder().decode(all);
-            envelope = JSON.parse(joined);
-        }
-        const snapshot = await openEnvelope(envelope, state.davPassword);
-        const before = await collectSnapshot(() => { }, group);
-        const { merged, result } = await mergeRemoteIntoLocal(group, snapshot, () => { });
-        const localN = countChat(before);
-        const remoteN = countChat(snapshot);
-        const mergedN = countChat(merged);
-        state.davMessage = `本机 ${localN} 楼 + 云端 ${remoteN} 楼 → 合并后 ${mergedN} 楼`;
-        markGroup(group, { dirty: false, at: Date.now(), direction: 'download', error: '' });
-        setMessage('success', `已合并 WebDAV 上的${GROUP_LABEL[group]}：${localN} + ${remoteN} → ${mergedN} 楼`);
-        setTimeout(() => location.reload(), 1200);
-    };
-
-    const davSave = (input = {}) => {
-        const cfg = {
-            url: state.davUrl || 'https://dav.jianguoyun.com/dav/',
-            user: input.user ?? state.davUser,
-            pass: input.pass ?? state.davPass,
-            dir: state.davDir || 'RPHub',
-            syncPassword: input.syncPassword ?? state.davPassword
-        };
-        try { localStorage.setItem(DAV_KEY, JSON.stringify(cfg)); } catch (_) { }
-        try { storage().setStoredValue(DAV_KEY, cfg, { clone: false }).catch(() => { }); } catch (_) { }
-        state.davConfigured = !!(cfg.user && cfg.pass);
-        state.davMessage = '已保存到本机';
-        try { setMessage('success', 'WebDAV 配置已保存'); } catch (_) { }
-        return true;
-    };
-    const davRestore = async () => {
-        const cfg = await loadDav();
-        if (!cfg.user) return;
-        state.davUrl = cfg.url || state.davUrl;
-        state.davUser = cfg.user; state.davPass = cfg.pass || ''; state.davDir = cfg.dir || state.davDir;
-        state.davPassword = cfg.syncPassword || '';
-        state.davConfigured = true;
-    };
-    davRestore().catch(() => { });
-
-    // 边填边存：不点「保存」也不会丢
-    try {
-        Vue.watch(() => [state.davUrl, state.davUser, state.davPass, state.davDir], () => {
-            if (state.davUser) saveDav({ url: state.davUrl, user: state.davUser, pass: state.davPass, dir: state.davDir });
-        });
-    } catch (_) { }
-
-
-    // 打开就合并；改动后在前台静默上传（切后台才传非常容易被打断，之前就是这样丢的）
-    const davAutoMerge = async () => {
-        if (!state.davConfigured) return;
-        if (sessionStorage.getItem('rphub_dav_auto_merge')) return;
-        try {
-            const res = await davRequest(davBase() + davFileName('all'), { headers: davHeaders(), binaryText: true });
-            if (!res.ok) return;
-            const meta = JSON.parse(res.text);
-            let envelope = meta;
-            if (meta && meta.parts) {
-                const buffers = [];
-                let total = 0;
-                for (let i = 1; i <= meta.parts; i += 1) {
-                    const part = await davRequest(`${davBase()}rphub-all.part${i}`, { headers: davHeaders(), binaryText: true });
-                    if (!part.ok) return;
-                    const bytes = part.bytes || davToBytes(part.text);
-                    buffers.push(bytes);
-                    total += bytes.length;
-                }
-                const all = new Uint8Array(total);
-                let offset = 0;
-                buffers.forEach(buffer => { all.set(buffer, offset); offset += buffer.length; });
-                envelope = JSON.parse(new TextDecoder().decode(all));
-            }
-            const remote = await openEnvelope(envelope);
-            const local = await collectSnapshot(() => { }, 'all');
-            const base = await storage().getStoredValue(mergeBaseKey('all'));
-            const merged = window.RPHubSyncMerge.mergeSnapshots(base || null, local, remote);
-            if (JSON.stringify(merged.entries) === JSON.stringify(local.entries)) return;
-            sessionStorage.setItem('rphub_dav_auto_merge', '1');
-            await applySnapshot(merged, () => { }, 'all');
-            await storage().setStoredValue(mergeBaseKey('all'), merged, { clone: false });
-            setMessage('info', '已合并另一台设备的进度，正在刷新…');
-            setTimeout(() => location.reload(), 800);
-        } catch (error) {
-            state.davMessage = `自动合并失败：${error.message || '未知错误'}`;
-        }
-    };
-
-    let davUploadTimer = null;
-    const davAutoUpload = ({ force = false } = {}) => {
-        if (!state.davConfigured || state.davBusy) return;
-        if (!force && !state.davDirty) return;
-        state.davMessage = '正在上传…';
-        davUpload('all', { silent: true })
-            .then(result => {
-                state.davLastUploadAt = Date.now();
-                state.davMessage = `已上传 ${result?.uploaded ?? 0} 项 · ${new Date().toLocaleTimeString()}`;
-            })
-            .catch(error => {
-                state.davMessage = `上传失败：${error.message || '未知错误'}`;
-            });
-    };
-    // 改完安静 45 秒就在前台传一次，不依赖切后台；切后台再补一次
-    const scheduleDavUpload = () => {
-        if (!state.davConfigured) return;
-        if (davUploadTimer) clearTimeout(davUploadTimer);
-        davUploadTimer = setTimeout(() => {
-            davUploadTimer = null;
-            if (document.visibilityState === 'visible') davAutoUpload();
-        }, 45000);
-    };
-
     window.RPHubCloudSync = {
         ensureCloudSdk,
         applyCachedCloudUser,
         state,
         // 同步码（免登录）
-        davUpload, davPull, davSave, davRestore, davCheckUpdate, DAV_KEY,
         vaultCreate,
         vaultConnect,
         vaultUpload,
@@ -2683,7 +2423,7 @@
         uploadGroup,
         uploadCharacters,
         // 纯工具：给测试与外部复用（无副作用）
-        __internals: { entryFingerprint, fingerprintSet, diffEntries },
+        __internals: { entryFingerprint, fingerprintSet, diffEntries, countChat },
         downloadGroup,
         setScope,
         disconnect,
