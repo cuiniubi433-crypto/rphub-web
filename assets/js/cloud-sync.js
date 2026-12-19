@@ -1749,6 +1749,30 @@
         throw new Error('没有找到这个同步码对应的同步库，请确认 Token 属于同一个 GitHub 账号');
     };
 
+    // GitHub REST 只在单文件超过 1MB 时把 truncated 标为 true；未截断的 content 就是完整文件。
+    // raw_url 在独立的 gist.githubusercontent.com 域名下，和 API 未必走同一条可用网络；
+    // 只有确实被截断（或没有内联 content）时才去读它，不能仅凭长度猜测而强迫所有大包走 raw。
+    const readGistFileText = async (file) => {
+        if (!file || !file.raw_url) {
+            throw new Error('云端同步文件超过 GitHub 接口的内联上限，但没有可用的下载地址。请稍后重试；本机数据未被修改。');
+        }
+        let response;
+        try {
+            // raw_url 已包含私有 Gist 的不可猜路径，不要把 API Token 发到 api.github.com 之外。
+            response = await fetch(file.raw_url, { cache: 'no-store', credentials: 'omit' });
+        } catch (_) {
+            throw new Error('连不上 GitHub 文件服务器，无法读取较大的云端同步数据。请检查网络后重试；本机数据未被修改。');
+        }
+        if (!response.ok) {
+            throw new Error(`读取云端同步数据失败（GitHub 文件服务器返回 ${response.status}）。请稍后重试；本机数据未被修改。`);
+        }
+        try {
+            return await response.text();
+        } catch (_) {
+            throw new Error('连不上 GitHub 文件服务器，无法读取较大的云端同步数据。请检查网络后重试；本机数据未被修改。');
+        }
+    };
+
     const readRemoteEnvelope = async (gist, group = 'all') => {
         const files = gist.files || {};
         const names = Object.keys(files);
@@ -1768,16 +1792,26 @@
         if (!fileName && group !== 'all') fileName = legacyName || null;
         if (!fileName || !files[fileName]) return null;
         const file = files[fileName];
-        const url = file.truncated || String(file.content || '').length > 900000 ? file.raw_url : null;
-        let text;
-        if (url) {
-            const response = await fetch(url, { cache: 'no-store' });
-            if (!response.ok) throw new Error('读取云端同步数据失败');
-            text = await response.text();
-        } else {
-            text = file.content || '';
+        const inline = typeof file.content === 'string' ? file.content : '';
+        const needsRaw = file.truncated === true || !inline;
+        let text = needsRaw ? await readGistFileText(file) : inline;
+        let envelope;
+        try {
+            envelope = JSON.parse(text);
+        } catch (_) {
+            // 极端情况下接口未标 truncated 但内联内容已经被截断：保留旧的长内容 raw 兜底。
+            // 正常完整的内联内容不会因为超过 900000 字符而访问 raw 域名。
+            if (!needsRaw && inline.length > 900000 && file.raw_url) {
+                text = await readGistFileText(file);
+                try {
+                    envelope = JSON.parse(text);
+                } catch (_) {
+                    throw new Error('云端同步数据不完整或已损坏，请稍后重试；本机数据未被修改。');
+                }
+            } else {
+                throw new Error('云端同步数据不完整或已损坏，请稍后重试；本机数据未被修改。');
+            }
         }
-        const envelope = JSON.parse(text);
         return {
             envelope,
             legacy: !/-(chat|settings)\.json$/i.test(fileName),
@@ -2423,7 +2457,7 @@
         uploadGroup,
         uploadCharacters,
         // 纯工具：给测试与外部复用（无副作用）
-        __internals: { entryFingerprint, fingerprintSet, diffEntries, countChat },
+        __internals: { entryFingerprint, fingerprintSet, diffEntries, countChat, readRemoteEnvelope },
         downloadGroup,
         setScope,
         disconnect,
