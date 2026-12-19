@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-14.2">
+    <meta name="rphub-build" content="2026-12-19.1">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -475,7 +475,7 @@
                                             <div class="markdown-body"
                                                 :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
                                                 :data-refresh-tick="displayRefreshTick"
-                                                v-html="renderMarkdown(msg.content, msg.role, false, true, false, displayEpoch(msg, index))">
+                                                v-html="renderChatMessage(msg, msg.content, displayEpoch(msg, index))">
                                             </div>
                                         </div>
 
@@ -622,7 +622,7 @@
                                                         class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
                                                         :data-refresh-tick="displayRefreshTick"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, true).text, msg.role, false, true, false, displayEpoch(msg, index))">
+                                                        v-html="renderChatMessage(msg, processMainContent(parseCot(msg.content).main, true).text, displayEpoch(msg, index))">
                                                     </div>
                                                     <div v-if="processMainContent(parseCot(msg.content).main, true).showSpinner"
                                                         class="flex flex-col items-center justify-center p-8 w-full mt-2 gap-4 opacity-90">
@@ -636,7 +636,7 @@
                                                     <div class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
                                                         :data-refresh-tick="displayRefreshTick"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role, false, true, false, displayEpoch(msg, index))">
+                                                        v-html="renderChatMessage(msg, processMainContent(parseCot(msg.content).main, false).text, displayEpoch(msg, index))">
                                                     </div>
                                                 </template>
                                             </template>
@@ -1404,7 +1404,7 @@
                                     </svg>
                                 </button>
                                 <button v-if="!isConversationBusy" @click="sendMessage"
-                                    :disabled="(!userInput.trim() && !(settings.systemDirectiveEnabled && systemDirectiveInput.trim()) && pendingChatImages.length === 0 && !pendingCardInteraction) || isRecognizingImages || pendingChatImages.some(image => image.status !== 'ready')"
+                                    :disabled="chatImporting || (!userInput.trim() && !(settings.systemDirectiveEnabled && systemDirectiveInput.trim()) && pendingChatImages.length === 0 && !pendingCardInteraction) || isRecognizingImages || pendingChatImages.some(image => image.status !== 'ready')"
                                     class="island-send" title="发送">
                                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 19V5m-6 6 6-6 6 6"></path>
@@ -1524,7 +1524,8 @@
                                 <div v-for="cardItem in (m.changeCards || [])" :key="cardItem.id" :class="['mojan-diff-card', { 'is-undone': cardItem.undone }]">
                                     <div class="mojan-diff-head">
                                         <span>{{ cardItem.undone ? '已撤回 · ' : (cardItem.merged ? '已定稿 · ' : '已试改 · ') }}{{ cardItem.targetName }}</span>
-                                        <button v-if="!cardItem.undone && !cardItem.merged" type="button" class="mojan-mini-btn" :disabled="copilot.busy" @click="savePlayChange('revertTo', cardItem.historyIndex)">撤回这步</button>
+                                        <span v-if="cardItem.historyExpired" class="text-xs opacity-60">撤销点已过期</span>
+                                        <button v-if="!cardItem.undone && !cardItem.merged && !cardItem.historyExpired" type="button" class="mojan-mini-btn" :disabled="copilot.busy" @click="savePlayChange('revertTo', cardItem)">撤回这步</button>
                                     </div>
                                     <div v-if="cardItem.before" class="mojan-diff-before">- {{ cardItem.before }}</div>
                                     <div v-if="cardItem.after" class="mojan-diff-after">+ {{ cardItem.after }}</div>
@@ -1538,6 +1539,7 @@
                         </div>
 
                         <div class="mojan-composer">
+                            <p v-if="copilot.loading" class="text-xs px-3 py-2 opacity-70" role="status">正在读取当前分支的副驾记录…</p>
                             <div v-if="copilot.images.length" class="mojan-pending-images">
                                 <div v-for="img in copilot.images" :key="img.id" class="mojan-pending-img-item">
                                     <img :src="img.dataUrl" :alt="img.name">
@@ -1552,14 +1554,14 @@
                                 <input ref="copilotImageInput" type="file" accept="image/*" multiple class="hidden" @change="handleCopilotImageSelection">
                                 <div class="mojan-composer-foot">
                                     <div class="flex items-center gap-1 min-w-0">
-                                        <button type="button" class="mojan-mini-btn" :disabled="copilot.streaming || copilot.images.length >= 3" @click="$refs.copilotImageInput?.click()" title="上传截图让墨匠看图修样式">发图{{ copilot.images.length ? ' (' + copilot.images.length + ')' : '' }}</button>
-                                        <button type="button" class="mojan-mini-btn" :disabled="copilot.streaming" @click="distillStoryToWorldbook" title="把这段刚聊出的新设定沉淀进世界书">沉淀</button>
+                                        <button type="button" class="mojan-mini-btn" :disabled="copilot.loading || copilot.streaming || copilot.images.length >= 3" @click="$refs.copilotImageInput?.click()" title="上传截图让墨匠看图修样式">发图{{ copilot.images.length ? ' (' + copilot.images.length + ')' : '' }}</button>
+                                        <button type="button" class="mojan-mini-btn" :disabled="copilot.loading || copilot.streaming" @click="distillStoryToWorldbook" title="把这段刚聊出的新设定沉淀进世界书">沉淀</button>
                                         <span class="mojan-composer-hint">{{ copilotModelInfo.error ? '未配置模型' : copilotModelInfo.sourceLabel }}</span>
                                     </div>
                                     <div class="flex items-center gap-1.5 flex-shrink-0">
                                         <button v-if="copilot.messages.length && !copilot.streaming" type="button" class="mojan-mini-btn" @click="clearCopilotMessages">清空</button>
                                         <button v-if="copilot.streaming" type="button" class="mojan-mini-btn" @click="stopCopilotGeneration">停止</button>
-                                        <button v-else type="button" class="mojan-verify-btn" :disabled="!String(copilot.input || '').trim() && !copilot.images.length" @click="sendCopilotMessage">发送</button>
+                                        <button v-else type="button" class="mojan-verify-btn" :disabled="copilot.loading || (!String(copilot.input || '').trim() && !copilot.images.length)" @click="sendCopilotMessage">发送</button>
                                     </div>
                                 </div>
                             </div>
@@ -4351,9 +4353,9 @@
         // 而且一定会触发一次隐式 reflow。改成 createElement + async=false 保序加载，
         // 一次性挂上去，解析器不用被打断。
         (function (stamp) {
-            var names = ['custom-image-api', 'background-reasoning', 'image-job-queue', 'built-in-content', 'core-utils', 'api-utils', 'embedding-cache', 'memory-index', 'ui-field-index', 'data-services', 'runtime-services',
+            var names = ['custom-image-api', 'image-assets', 'background-reasoning', 'image-job-queue', 'built-in-content', 'core-utils', 'api-utils', 'embedding-cache', 'memory-index', 'ui-field-index', 'data-services', 'runtime-services',
                 'worldinfo-tool', 'chat-notes', 'chat-navigator', 'chat-export-full', 'spot-image', 'image-advanced',
-                'cloud-backup', 'update-check', 'ui-components', 'role-slots', 'side-tasks', 'sync-merge', 'cloud-sync', 'copilot-project-links', 'play-edit', 'mojan-copilot', 'copilot-selection', 'app'];
+                'cloud-backup', 'update-check', 'ui-components', 'role-slots', 'side-tasks', 'sync-merge', 'cloud-sync', 'copilot-project-links', 'studio-host-bridge', 'play-edit', 'mojan-copilot', 'copilot-selection', 'copilot-context', 'app'];
             var boot = function () {
                 names.forEach(function (name) {
                     var el = document.createElement('script');

@@ -327,12 +327,18 @@
             pendingReasoning += reasoning;
         };
         try {
+            // 不传保持旧行为；传入时必须是明确的正安全整数，避免上限被静默丢弃。
+            if (options.max_tokens !== undefined
+                && (!Number.isSafeInteger(options.max_tokens) || options.max_tokens <= 0)) {
+                throw new Error('max_tokens 必须为正安全整数');
+            }
             options.onBeforeRequest?.();
             const tools = [...(options.tools || []), ...(options.replyInTool && !options.requireTool ? [replyTool] : [])];
             return await withApiResponse({ ...options, idleTimeoutMs: options.idleTimeoutMs || (options.stream ? 240000 : 120000), onErrorResponse: text => {
                 if (logResponse) rawResponse = text;
             }, body: {
                 model: options.model, messages: options.messages, temperature: options.temperature,
+                ...(options.max_tokens !== undefined ? { max_tokens: options.max_tokens } : {}),
                 ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
                 ...(tools.length ? {
                     tools,

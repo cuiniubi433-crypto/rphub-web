@@ -736,6 +736,7 @@ const app = createApp({
         const API_ROLE_KEYS = ['chat', 'uiTemplate', 'vision', 'summary', 'embedding'];
         const API_ROLE_BY_TYPE = {
             ui_template: 'uiTemplate',
+            uiTemplate: 'uiTemplate',
             image_recognition: 'vision',
             summary: 'summary',
             chat: 'chat',
@@ -972,8 +973,35 @@ const app = createApp({
             { type: 'RPHUB_THEME', theme: document.documentElement.dataset.appTheme }, new URL(squareUrl.value).origin
         );
         window.addEventListener('rphub-theme-change', () => sendSquareTheme());
+        const studioBridge = window.RPHubStudioHostBridge.create({
+            getFrame: () => document.querySelector('iframe[src*="mojan/studio/index.html"]'),
+            listTemplates: () => [
+                ...globalUiTemplates.value.map(template => ({ template, sourceLabel: '全局模板' })),
+                ...(currentCharacter.value?.uiTemplates || []).map(template => ({ template, sourceLabel: currentCharacter.value.name || '当前角色' }))
+            ],
+            importCard: async payload => {
+                if (isConversationBusy.value || storyBranchSwitching.value) throw new Error('请等当前生成或分支切换完成');
+                let updateUuid = '';
+                if (payload.mode === 'update') {
+                    const link = window.MyRPTrinity?.find({ mojanProjectId: payload.mojanProjectId });
+                    if (!payload.mojanProjectId || !payload.chatUuid || link?.chatUuid !== payload.chatUuid
+                        || !characters.value.some(card => card.uuid === payload.chatUuid)) throw new Error('没有匹配的工程关联，不能覆盖其它角色；请先作为新卡导入');
+                    updateUuid = payload.chatUuid;
+                }
+                await flushPendingChatHistorySave();
+                const char = await importCharacterData(payload.card, payload.avatarDataUrl, { askImageGeneration: false, activate: false, updateUuid });
+                if (payload.mojanProjectId) window.MyRPTrinity?.link({ chatUuid: char.uuid, mojanProjectId: payload.mojanProjectId, title: char.name });
+                const index = characters.value.findIndex(item => item.uuid === char.uuid);
+                await selectCharacter(index, false, { silent: true });
+                if (currentCharacter.value?.uuid !== char.uuid) throw new Error('角色卡已保存，请从角色库手动打开，无需重复导入');
+                applyCharacterScopedResources(currentCharacter.value);
+                currentView.value = 'chat';
+                return { name: char.name };
+            }
+        });
         // Each embedded page may only use its own message bridge.
         window.addEventListener('message', async (event) => {
+            if (await studioBridge.handleMessage(event)) return;
             if (['RPH_FORUM_READY', 'RPH_FORUM_IMPORT_CARD', 'RPH_FORUM_THEME_REQUEST'].includes(event.data?.type)) {
                 const iframe = getSquareFrame();
                 if (!iframe || event.source !== iframe.contentWindow || event.origin !== new URL(squareUrl.value).origin) return;
@@ -1048,7 +1076,7 @@ const app = createApp({
 
             if (event.data?.type === 'REQUEST_RPHUB_API_SETTINGS') {
                 const iframe = document.querySelector('iframe[src*="novel/index.html"]');
-                if (event.source !== iframe?.contentWindow) return;
+                if (!iframe || event.source !== iframe.contentWindow || event.origin !== location.origin) return;
 
                 const providers = [
                     ...apiProviderOptions.map(({ id, name, apiUrl, icon }) => ({ id, name, apiUrl, icon })),
@@ -1066,10 +1094,14 @@ const app = createApp({
                         apiProviderId: settings.apiProviderId,
                         apiProviderKeys: JSON.parse(JSON.stringify(settings.apiProviderKeys)),
                         apiKey: settings.apiKey,
-                        customApiUrl: settings.customApiUrl
+                        customApiUrl: settings.customApiUrl,
+                        apiUrl: settings.apiUrl,
+                        model: settings.model,
+                        temperature: settings.temperature,
+                        models: availableModels.value.map(model => ({ label: String(model.id || model), model: String(model.id || model) }))
                     },
                     providers
-                }, '*');
+                }, event.origin);
             }
         });
 
@@ -1559,6 +1591,7 @@ const app = createApp({
         const switchingCharacterIndex = ref(-1);
 
         const chatHistory = ref([]);
+        const chatImporting = ref(false);
         const CHAT_RENDER_INITIAL_LIMIT = 20;
         const CHAT_RENDER_BATCH_SIZE = 10;
         const chatRenderLimit = ref(CHAT_RENDER_INITIAL_LIMIT);
@@ -2647,10 +2680,6 @@ const app = createApp({
                                 char.createdAt = Date.now() - (savedChars.length - index) * 1000;
                                 migrated = true;
                             }
-                            if (Object.prototype.hasOwnProperty.call(char, 'scenario')) {
-                                delete char.scenario;
-                                migrated = true;
-                            }
                             return char;
                     });
                     if (migrated) {
@@ -3190,35 +3219,41 @@ const app = createApp({
                 return;
             }
             manualImageBusy.value = true;
+            const epoch = manualImageEpoch;
+            const scope = getCurrentStoryBranchScopeId();
+            const config = {
+                apiUrl: settings.imageGenApiUrl, apiKey: settings.imageGenKey, model: settings.imageModel,
+                prompt: composeImagePrompt(prompt), negativePrompt: String(settings.imageNegativePrompt || '').trim(),
+                extra: composeImageExtra(),
+                size: settings.imageSize === '横图' ? '1536x1024' : settings.imageSize === '方图' ? '1024x1024' : '1024x1536'
+            };
             manualImageError.value = '';
             manualImageResult.value = '';
             try {
-                const url = await imageGenQueue.add(async () => window.RPHubCustomImageApi.generateImage({
-                    apiUrl: settings.imageGenApiUrl,
-                    apiKey: settings.imageGenKey,
-                    model: settings.imageModel,
-                    prompt: composeImagePrompt(prompt),
-                    negativePrompt: String(settings.imageNegativePrompt || '').trim(),
-                    extra: composeImageExtra(),
-                    size: settings.imageSize === '横图' ? '1536x1024' : settings.imageSize === '方图' ? '1024x1024' : '1024x1536'
-                 }), '手动生图');
+                const url = await imageGenQueue.add(async () => {
+                    if (epoch !== manualImageEpoch || scope !== getCurrentStoryBranchScopeId()) return '';
+                    return window.RPHubCustomImageApi.generateImage(config);
+                }, '手动生图');
+                if (epoch !== manualImageEpoch || scope !== getCurrentStoryBranchScopeId()) return;
                 manualImageResult.value = url;
+                manualImageSource = { scope, prompt };
             } catch (error) {
+                if (epoch !== manualImageEpoch || scope !== getCurrentStoryBranchScopeId()) return;
                 manualImageError.value = error?.message || '生成失败';
             } finally {
-                manualImageBusy.value = false;
+                if (epoch === manualImageEpoch) manualImageBusy.value = false;
             }
         };
         const insertManualImageToChat = () => {
             const url = manualImageResult.value;
             if (!url) return;
-            const token = `image###${manualImagePrompt.value.trim()}###`;
+            if (!manualImageSource || manualImageSource.scope !== getCurrentStoryBranchScopeId()) return;
             if (!currentCharacter.value) {
                 showToast('请先选择角色卡', 'warning');
                 return;
             }
-            // 以用户消息插入图片标签，随后走正常正则渲染成图片卡片。
-            chatHistory.value.push({ role: 'user', name: user.name, content: token, isSelf: true });
+            const asset = window.RPHubImageAssets.create(url, manualImageSource.prompt, generateUUID());
+            chatHistory.value.push({ id: generateUUID(), role: 'user', name: user.name, content: window.RPHubImageAssets.token(asset), generatedImages: [asset], isSelf: true });
             scheduleChatHistorySave();
             showManualImageModal.value = false;
             manualImageResult.value = '';
@@ -4498,20 +4533,25 @@ const app = createApp({
         const loadBranchDataForExport = async () => {
             const char = currentCharacter.value;
             if (!char?.uuid) return;
+            const scope = getCurrentStoryBranchScopeId();
+            const rows = storyBranches.value.slice();
+            const chats = new Map();
+            const memoriesByBranch = new Map();
             storedBranchChats.clear();
             storedBranchMemories.clear();
-            for (const branch of storyBranches.value) {
+            for (const branch of rows) {
                 if (branch.id === activeStoryBranchId.value) continue;
                 const scopeId = getStoryBranchScopeId(char.uuid, branch.id);
-                try {
-                    const [chat, memories] = await Promise.all([
-                        getScopedStoredValue('chat', scopeId),
-                        getScopedStoredValue('classic_memories', scopeId)
-                    ]);
-                    if (Array.isArray(chat)) storedBranchChats.set(branch.id, chat);
-                    if (Array.isArray(memories)) storedBranchMemories.set(branch.id, memories);
-                } catch (_) { /* 单分支读失败不影响其它分支 */ }
+                const [chat, memories] = await Promise.all([
+                    getScopedStoredValue('chat', scopeId),
+                    getScopedStoredValue('classic_memories', scopeId)
+                ]);
+                if (currentCharacter.value !== char || scope !== getCurrentStoryBranchScopeId()) throw new Error('角色或分支已切换，请重新导入或导出');
+                if (Array.isArray(chat)) chats.set(branch.id, chat);
+                if (Array.isArray(memories)) memoriesByBranch.set(branch.id, memories);
             }
+            chats.forEach((value, key) => storedBranchChats.set(key, value));
+            memoriesByBranch.forEach((value, key) => storedBranchMemories.set(key, value));
         };
         // UI 运行时按模板分别存在 template.runtimeByCharacter[scopeId]，
         // 导出时摊平成数组，导入时按模板 id 写回。
@@ -4547,27 +4587,107 @@ const app = createApp({
             });
             if (touched) {
                 loadGlobalUiTemplateRuntimeForCharacter(char);
-                await saveData({ saveMemories: false, saveCharacters: false });
+                // 导入正在逐分支提交聊天，不能用尚未更新的内存聊天再次写回。
+                await Promise.all([saveCharactersNow(), setStoredValue('global_ui_templates', globalUiTemplates.value)]);
             }
         };
 
         const exportFullChat = async () => {
             if (!currentCharacter.value) { showToast('请先选择角色卡', 'warning'); return; }
+            try {
             await loadBranchDataForExport();
             const fileName = chatExportFull.exportAndDownload();
             if (!fileName) { showToast('当前角色没有可导出的聊天记录', 'warning'); return; }
             const stats = chatExportFull.stats();
             showToast(`已导出 ${stats.branches} 个分支 · ${stats.messages} 条消息 · ${stats.memories} 条记忆`, 'success', 4000);
+            } catch (error) { showToast('完整聊天导出失败：' + (error?.message || '读取存档失败'), 'error', 5000); }
         };
         const importFullChat = async (file) => {
             if (!file || !currentCharacter.value) { showToast('请先选择角色卡再导入', 'warning'); return; }
+            if (chatImporting.value) return;
             try {
+                if (isConversationBusy.value || storyBranchSwitching.value) throw new Error('请等待当前生成或分支切换完成');
+                chatImporting.value = true;
+                abortConversationBackgroundWork();
+                stopCopilotGeneration();
+                sceneTaskEpoch++;
+                resetActionSuggestions();
+                window.RPHubSideTasks?.clear('正在导入聊天记录');
+                const char = currentCharacter.value;
+                const scope = getCurrentStoryBranchScopeId();
+                const check = () => {
+                    if (char !== currentCharacter.value || scope !== getCurrentStoryBranchScopeId()) throw new Error('角色或分支已切换，请重新导入');
+                };
                 const text = await file.text();
-                const result = await chatExportFull.importAll(text, { mode: 'merge' });
+                check();
+                const parsed = chatExportFull.parseImport(text);
+                await flushPendingChatHistorySave();
+                await loadBranchDataForExport();
+                check();
+                // 固定角色/作用域并从库里收齐旧支线，不能把未加载分支按空数组合并。
+                const chats = new Map(storedBranchChats);
+                const memories = new Map(storedBranchMemories);
+                const active = activeStoryBranchId.value;
+                chats.set(active, cloneForStorage(chatHistory.value));
+                memories.set(active, cloneForStorage(classicMemories.value));
+                const baseChat = cloneForStorage(chatHistory.value);
+                const baseMemories = cloneForStorage(classicMemories.value);
+                const preserveCurrent = (name, base, current, incoming) => {
+                    if (JSON.stringify(base) === JSON.stringify(current)) return incoming;
+                    const keyOf = window.RPHubSyncMerge.keyOfFor(name);
+                    const count = list => {
+                        const counts = new Map();
+                        for (const item of list) counts.set(keyOf(item), (counts.get(keyOf(item)) || 0) + 1);
+                        return counts;
+                    };
+                    const baseCounts = count(base);
+                    const extras = count(current);
+                    for (const [key, amount] of baseCounts) extras.set(key, Math.max(0, (extras.get(key) || 0) - amount));
+                    const output = current.slice();
+                    for (const item of incoming) {
+                        const key = keyOf(item);
+                        if (baseCounts.get(key) > 0) { baseCounts.set(key, baseCounts.get(key) - 1); continue; }
+                        if (extras.get(key) > 0) { extras.set(key, extras.get(key) - 1); continue; }
+                        output.push(item);
+                    }
+                    return output;
+                };
+                for (const id of parsed.branches.keys()) {
+                    if (chats.has(id)) continue;
+                    const [chat, memory] = await Promise.all([
+                        getScopedStoredValue('chat', getStoryBranchScopeId(char.uuid, id)),
+                        getScopedStoredValue('classic_memories', getStoryBranchScopeId(char.uuid, id))
+                    ]);
+                    check();
+                    chats.set(id, Array.isArray(chat) ? chat : []);
+                    memories.set(id, Array.isArray(memory) ? memory : []);
+                }
+                const importer = window.RPHubChatExportFull.create({
+                    getCharacter: () => char, getBranches: () => storyBranches.value,
+                    getActiveBranchId: () => active,
+                    getChat: id => chats.get(id) || [], getMemories: id => memories.get(id) || [],
+                    getUiRuntime: id => uiRuntimeForBranch(id),
+                    setChat: async (id, value) => { check(); await setScopedStoredValue('chat', getStoryBranchScopeId(char.uuid, id), value); chats.set(id, value); },
+                    setMemories: async (id, value) => { check(); await setScopedStoredValue('classic_memories', getStoryBranchScopeId(char.uuid, id), value); memories.set(id, value); },
+                    setUiRuntime: async (id, value) => { check(); await applyUiRuntimeForBranch(id, value); }
+                });
+                const result = await importer.importAll(text, { mode: 'merge' });
+                check();
+                const known = new Set(storyBranches.value.map(branch => branch.id));
+                const added = [...parsed.branches.values()].map(payload => payload.branch).filter(branch => !known.has(branch.id));
+                storyBranches.value = normalizeStoryBranches(char, { branches: [...storyBranches.value, ...added] });
+                chatHistory.value = preserveCurrent('chat', baseChat, cloneForStorage(chatHistory.value), chats.get(active) || []);
+                classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(
+                    preserveCurrent('classic_memories', baseMemories, cloneForStorage(classicMemories.value), memories.get(active) || [])));
+                if (!await saveChatHistoryNow(scope, chatHistory.value)) throw new Error('合并后的聊天保存失败，请保留页面稍后重试');
+                await saveClassicMemoriesNow(scope, classicMemories.value);
+                await saveStoryBranchesForCharacter(char);
                 await loadBranchDataForExport();
                 showToast(`已导入 ${result.branches} 个分支 · 新增 ${result.messages} 条消息`, 'success', 4000);
             } catch (error) {
                 showToast('导入失败：' + (error?.message || '文件格式不对'), 'error', 5000);
+            } finally {
+                chatImporting.value = false;
             }
         };
 
@@ -4586,11 +4706,18 @@ const app = createApp({
             getAppearanceHint: () => imageAdvanced.buildPromptSuffix()
         });
         const spotImageState = spotImage.state;
+        let spotImageTarget = null;
+        let manualImageEpoch = 0;
+        let manualImageSource = null;
+        const spotTargetCurrent = target => target && target.scope === getCurrentStoryBranchScopeId()
+            && chatHistory.value.includes(target.message) && target.message.id === target.id && target.message.content === target.content;
 
         const openSpotImageForMessage = (messageIndex, selectedText = '') => {
             if (isConversationBusy.value) { showToast('请等本轮回复结束再生图', 'warning'); return; }
             const message = chatHistory.value[messageIndex];
             if (!message || message.role !== 'assistant') { showToast('只能在 AI 回复里指定位置生图', 'warning'); return; }
+            if (!message.id) message.id = generateUUID();
+            spotImageTarget = { scope: getCurrentStoryBranchScopeId(), message, id: message.id, content: message.content };
             spotImage.open(messageIndex, { selectedText, content: message.content });
             if (!spotImageState.paragraphs.length) showToast('这条回复没有可插入的段落', 'warning');
         };
@@ -4601,9 +4728,12 @@ const app = createApp({
         const closeCopilot = () => { stopCopilotGeneration(); copilot.open = false; };
 
         const runSpotImage = async () => {
+            const target = spotImageTarget;
+            if (!spotTargetCurrent(target)) { spotImage.close(); return; }
             try {
                 // 通过队列管理聚焦生图请求
-                const url = await imageGenQueue.add(async () => spotImage.run(), '聚焦生图');
+                const url = await imageGenQueue.add(async () => spotTargetCurrent(target) && target === spotImageTarget && spotImageState.open ? spotImage.run() : '', '聚焦生图');
+                if (target !== spotImageTarget || !spotTargetCurrent(target)) return;
                 if (!url) { showToast(spotImageState.error || '生图失败', 'error'); return; }
                 showToast('图片已生成，点「插入」放到正文', 'success');
             } catch (error) {
@@ -4611,14 +4741,28 @@ const app = createApp({
             }
         };
         const applySpotImageToMessage = async () => {
-            const message = chatHistory.value[spotImageState.msgIndex];
-            if (!message) return;
-            message.content = spotImage.applyToMessage(message);
+            if (chatImporting.value) return;
+            const target = spotImageTarget;
+            if (!spotTargetCurrent(target) || !spotImageState.resultUrl) { spotImage.close(); return; }
+            const message = target.message;
+            const asset = window.RPHubImageAssets.create(spotImageState.resultUrl, spotImageState.resultPrompt, generateUUID());
+            const content = spotImage.applyToMessage(message, { token: window.RPHubImageAssets.token(asset) });
+            message.generatedImages = [...(message.generatedImages || []), asset];
+            message.content = content;
             message.shouldAnimate = false;
             await saveChatHistoryNow();
             spotImage.close();
             showToast('已插入到正文', 'success');
         };
+        watch(() => getCurrentStoryBranchScopeId(), () => {
+            spotImageTarget = null;
+            spotImage.close();
+            manualImageEpoch++;
+            manualImageSource = null;
+            manualImageResult.value = '';
+            manualImageBusy.value = false;
+            showManualImageModal.value = false;
+        });
 
         const getChatScrollAnchor = () => {
             const container = chatContainer.value;
@@ -4802,6 +4946,8 @@ const app = createApp({
             resizing: false,
             busy: false,
             streaming: false,
+            loading: false,
+            contextReport: null,
             error: '',
             input: '',
             modelPref: 'auto', // 'auto' | 'chat' | 'mojan' | explicit model id
@@ -4821,13 +4967,14 @@ const app = createApp({
         });
         let copilotAbortController = null;
         let copilotSaveTimer = null;
-        let _copilotLoadingScope = '';
+        let copilotLoadedScope = '';
+        let copilotRestoreEpoch = 0;
         const copilotScopeKey = () => currentCharacter.value?.uuid ? `${currentCharacter.value.uuid}::${activeStoryBranchId.value || 'main'}` : '';
 
         const persistCopilotConversationNow = async (scopeKey = copilotScopeKey()) => {
             clearTimeout(copilotSaveTimer);
             copilotSaveTimer = null;
-            if (!scopeKey) return;
+            if (!scopeKey || copilot.loading || scopeKey !== copilotLoadedScope) return;
             try {
                 const payload = cloneForStorage({
                     updatedAt: Date.now(),
@@ -4854,25 +5001,34 @@ const app = createApp({
 
         const scheduleCopilotSave = () => {
             const key = copilotScopeKey();
-            if (!key) return;
+            const epoch = copilotRestoreEpoch;
+            if (!key || copilot.loading || key !== copilotLoadedScope) return;
             clearTimeout(copilotSaveTimer);
-            copilotSaveTimer = setTimeout(() => persistCopilotConversationNow(key), 250);
+            copilotSaveTimer = setTimeout(() => {
+                if (epoch === copilotRestoreEpoch) persistCopilotConversationNow(key);
+            }, 250);
         };
 
         const restoreCopilotConversationForScope = async () => {
             clearTimeout(copilotSaveTimer);
             copilotSaveTimer = null;
             const key = copilotScopeKey();
-            _copilotLoadingScope = key;
+            const epoch = ++copilotRestoreEpoch;
+            copilotLoadedScope = '';
+            copilot.loading = !!key;
+            copilot.messages = [];
+            copilot.focusedFloor = null;
+            copilot.contextReport = null;
+            if (copilotAbortController) copilotAbortController.abort();
+            copilotAbortController = null;
+            copilot.streaming = false;
             if (!key) {
-                copilot.messages = [];
-                copilot.focusedFloor = null;
                 return;
             }
             try {
                 if (!getMainDb()) await initDB();
                 const saved = await getScopedStoredValue('copilot', key);
-                if (_copilotLoadingScope !== key) return;
+                if (epoch !== copilotRestoreEpoch || key !== copilotScopeKey()) return;
                 if (saved && Array.isArray(saved.messages)) {
                     copilot.messages = saved.messages.map(m => reactive({
                         id: m.id || generateUUID(),
@@ -4889,13 +5045,18 @@ const app = createApp({
                         reasoningOpen: false
                     }));
                     if (saved.modelPref) copilot.modelPref = saved.modelPref;
+                    refreshCopilotChangeHistory();
                 } else {
                     copilot.messages = [];
                 }
             } catch (_) {
-                if (_copilotLoadingScope === key) copilot.messages = [];
+                if (epoch === copilotRestoreEpoch && key === copilotScopeKey()) copilot.messages = [];
+            } finally {
+                if (epoch === copilotRestoreEpoch && key === copilotScopeKey()) {
+                    copilotLoadedScope = key;
+                    copilot.loading = false;
+                }
             }
-            copilot.focusedFloor = null;
         };
 
         const outdatedPatch = computed(() => pe.isStale(currentCharacter.value, patch.value));
@@ -4971,7 +5132,7 @@ const app = createApp({
         loadCopilotApiSettings();
         const copilotModelInfo = computed(() => {
             void copilotApiTick.value;
-            return copilotEngine.resolveModelConfig(settings, availableModels.value, copilot.modelPref);
+            return window.RPHubCopilotContext.resolveModelConfig(settings, availableModels.value, copilot.modelPref);
         });
         const copilotGlobalRulesInfo = computed(() => {
             void copilot.globalRulesTick;
@@ -5259,15 +5420,31 @@ const app = createApp({
         };
 
         let playWrite = Promise.resolve();
-        const markChangeCardUndone = (historyIdx) => {
+        const changeCardHistoryIndex = (cardItem, history = currentStoryBranch.value?.playPatch?.history || []) => (
+            cardItem?.operationId ? history.findIndex(item => item.meta?.operationId === cardItem.operationId) : -1
+        );
+        const refreshChangeCardHistory = cardItem => {
+            const index = changeCardHistoryIndex(cardItem);
+            return { ...cardItem, historyIndex: index, historyExpired: index < 0 && !cardItem.undone && !cardItem.merged };
+        };
+        const refreshCopilotChangeHistory = () => {
+            for (const message of copilot.messages) {
+                message.changeCards = (message.changeCards || []).map(refreshChangeCardHistory);
+            }
+        };
+        const markChangeCardUndone = (historyIdx, history) => {
             for (const m of copilot.messages) {
                 for (const cardItem of (m.changeCards || [])) {
-                    if (cardItem.historyIndex >= historyIdx) cardItem.undone = true;
+                    if (!cardItem.merged && changeCardHistoryIndex(cardItem, history) >= historyIdx) cardItem.undone = true;
                 }
             }
         };
 
         async function savePlayChange(action, entry = copilot.draft, sessionKind = null, changeMeta = null) {
+            if (chatImporting.value) {
+                if (sessionKind) throw new Error('正在导入聊天记录，请完成后再试改');
+                return { ok: false };
+            }
             const branch = currentStoryBranch.value;
             const card = currentCharacter.value;
             if (copilot.busy || !branch || !card) {
@@ -5305,17 +5482,18 @@ const app = createApp({
                         delete value.replaceString;
                         delete value.disabled;
                     }
-                    next = pe.edit(card, prior, kind, value, action === 'delete', changeMeta);
+                    const operationId = generateUUID();
+                    next = pe.edit(card, prior, kind, value, action === 'delete', { ...(changeMeta || {}), operationId });
                     historyIndex = Math.max(0, (next.history?.length || 1) - 1);
                     if (changeMeta) {
-                        resultCard = { ...changeMeta, id: generateUUID(), historyIndex, undone: false };
+                        resultCard = { ...changeMeta, id: generateUUID(), operationId, historyIndex, undone: false };
                     }
                 } else if (action === 'undo') {
                     if (!prior?.history?.length) return { ok: false };
                     historyIndex = prior.history.length - 1;
                     next = pe.undo(card, prior);
                 } else if (action === 'revertTo') {
-                    const targetHistIdx = Number(entry);
+                    const targetHistIdx = entry && typeof entry === 'object' ? changeCardHistoryIndex(entry, prior?.history || []) : Number(entry);
                     if (!prior || !Number.isInteger(targetHistIdx) || targetHistIdx < 0 || targetHistIdx >= (prior.history?.length || 0)) {
                         return { ok: false };
                     }
@@ -5385,9 +5563,11 @@ const app = createApp({
                 }
 
                 if (historyIndex >= 0 && ['undo', 'revertTo', 'discard'].includes(action)) {
-                    markChangeCardUndone(historyIndex);
+                    markChangeCardUndone(historyIndex, prior?.history || []);
                     scheduleCopilotSave();
                 }
+                refreshCopilotChangeHistory();
+                scheduleCopilotSave();
 
                 if (merged) {
                     Object.assign(card, merged);
@@ -5496,6 +5676,9 @@ const app = createApp({
         };
 
         const addCopilotImageFiles = async (files) => {
+            const epoch = copilotRestoreEpoch;
+            const scope = copilotScopeKey();
+            if (copilot.loading || !scope) return;
             const remaining = Math.max(0, 3 - copilot.images.length);
             if (!remaining) {
                 showToast('单次最多附加 3 张截图', 'warning');
@@ -5509,6 +5692,8 @@ const app = createApp({
                     const compressed = typeof compressImage === 'function'
                         ? await compressImage(rawUrl, 1280, 0.82).catch(() => rawUrl)
                         : rawUrl;
+                    if (epoch !== copilotRestoreEpoch || scope !== copilotScopeKey() || copilot.loading) return;
+                    if (copilot.images.length >= 3) break;
                     copilot.images.push({ id: generateUUID(), name: f.name || '截图.png', dataUrl: compressed });
                 } catch (_) {
                     showToast('图片读取失败', 'error');
@@ -5536,6 +5721,8 @@ const app = createApp({
         };
 
         const sendCopilotMessage = async () => {
+            if (chatImporting.value) return;
+            if (copilot.loading || copilotLoadedScope !== copilotScopeKey()) return;
             let text = String(copilot.input || '').trim();
             const attachedImages = copilot.images.map(im => ({ ...im }));
             if ((!text && !attachedImages.length) || copilot.streaming) return;
@@ -5548,7 +5735,7 @@ const app = createApp({
                 showToast('请先进入一个角色对话', 'warning');
                 return;
             }
-            const modelCfg = copilotEngine.resolveModelConfig(settings, availableModels.value, copilot.modelPref);
+            const modelCfg = window.RPHubCopilotContext.resolveModelConfig(settings, availableModels.value, copilot.modelPref);
             if (modelCfg.error) {
                 copilot.error = modelCfg.error;
                 copilot.messages.push(reactive({
@@ -5609,9 +5796,15 @@ const app = createApp({
 
             const turnScope = copilotScopeKey();
             const turnController = copilotAbortController;
+            const turnEpoch = copilotRestoreEpoch;
+            const prepareCopilotRequest = window.RPHubCopilotContext.createRequestPreparer();
+            const toolProtocol = window.RPHubCopilotContext.createToolProtocolGuard();
+            const isTurnOwned = () => copilotAbortController === turnController
+                && turnEpoch === copilotRestoreEpoch && turnScope === copilotScopeKey()
+                && currentCharacter.value === card && currentStoryBranch.value === branch;
+            const isTurnCurrent = () => !turnController.signal.aborted && isTurnOwned();
             const assertTurnCurrent = () => {
-                if (turnController.signal.aborted || turnScope !== copilotScopeKey()
-                    || currentCharacter.value !== card || currentStoryBranch.value !== branch) {
+                if (!isTurnCurrent()) {
                     throw new Error('角色或分支已切换，本轮副驾操作已停止');
                 }
             };
@@ -5638,62 +5831,74 @@ const app = createApp({
                     return await savePlayChange(act, ent, kind, meta);
                 },
                 streamCompletion: async ({ apiUrl, apiKey, model, messages, signal, onDelta, tools }) => {
-                    return await requestTrackedChatCompletion({
+                    assertTurnCurrent();
+                    const prepared = prepareCopilotRequest(messages);
+                    copilot.contextReport = prepared.report;
+                    const reply = await requestTrackedChatCompletion({
                         url: buildApiEndpoint(apiUrl, 'chat/completions'),
                         apiUrl,
                         apiKey,
                         model,
-                        messages,
+                        messages: prepared.messages,
                         tools,
                         stream: true,
                         signal,
                         onDelta
                     }, 'mojan_copilot');
+                    assertTurnCurrent();
+                    return toolProtocol.inspect(reply);
                 }
             };
 
             try {
-                const res = await copilotEngine.runCopilotTurn({
+                const result = await copilotEngine.runCopilotTurn({
                     historyMessages: historyPayload,
                     host,
                     modelConfig: modelCfg,
                     useGlobalRules: copilot.useGlobalRules,
                     signal: turnController.signal,
                     onUpdate: (snap) => {
-                        if (turnScope !== copilotScopeKey()) return;
+                        if (!isTurnCurrent()) return;
                         assistantMsg.content = snap.content;
                         assistantMsg.reasoning = snap.reasoning;
                         assistantMsg.steps = snap.steps;
-                        assistantMsg.changeCards = snap.changeCards;
+                        assistantMsg.changeCards = snap.changeCards.map(refreshChangeCardHistory);
                     }
                 });
+                if (!isTurnOwned()) return;
+                const res = toolProtocol.finish(result);
                 assistantMsg.content = res.content;
                 assistantMsg.reasoning = res.reasoning;
                 assistantMsg.steps = res.steps;
-                assistantMsg.changeCards = res.changeCards;
+                assistantMsg.changeCards = res.changeCards.map(refreshChangeCardHistory);
                 assistantMsg.stepsOpen = false;
                 if (attachedFloor) copilot.focusedFloor = null;
             } catch (err) {
+                if (!isTurnOwned()) return;
                 assistantMsg.isError = true;
                 assistantMsg.content = '请求出错：' + String(err?.message || err);
                 assistantMsg.stepsOpen = false;
             } finally {
+                const owned = isTurnOwned();
                 if (copilotAbortController === turnController) {
                     copilot.streaming = false;
                     copilotAbortController = null;
                 }
-                if (turnScope === copilotScopeKey()) await persistCopilotConversationNow(turnScope);
+                if (owned) await persistCopilotConversationNow(turnScope);
             }
         };
 
         const clearCopilotMessages = async () => {
             if (copilot.streaming) stopCopilotGeneration();
+            copilotAbortController = null;
+            copilot.streaming = false;
             copilot.messages = [];
             copilot.focusedFloor = null;
             await persistCopilotConversationNow();
         };
 
-        watch(() => [currentCharacter.value?.uuid, activeStoryBranchId.value], () => {
+        // 只按作用域标识变化恢复；定稿替换同 uuid 的角色对象不等于切换会话。
+        watch(copilotScopeKey, () => {
             copilot.draft = null;
             copilot.error = '';
             copilot.images = [];
@@ -6266,6 +6471,8 @@ const app = createApp({
             getMemoryCitationLabel: no => memoryCitationLabels.value.get(no),
             getMemoryCitationVersion: () => memoryCitationVersion.value
         });
+        const renderChatMessage = (message, content, epoch) => window.RPHubImageAssets.render(
+            renderMarkdown(content, message.role, false, true, false, epoch), message);
         watch(() => [settings.styleFilterEnabled, runtimeResources.value.regexScripts, user.name], () => {
             clearMessageRenderCaches();
         }, { deep: true });
@@ -6995,13 +7202,15 @@ const app = createApp({
             if (head && report.headChars >= report.budget * 0.8) {
                 showToast(`角色卡/世界书本身就占 ${head} 千字，快到上限了。要更快就调小世界书扫描或换更大的上下文`, 'warning', 6000);
             } else {
-                showToast(`历史太长，本轮只带了最近 ${kept} 千字（已省略 ${report.dropped} 条）`, 'info', 5000);
+                const actions = [report.dropped > 0 ? `省略 ${report.dropped} 条旧历史` : '', report.clipped > 0 ? `缩短 ${report.clipped} 条超长历史` : ''].filter(Boolean).join('，');
+                showToast(`本轮上下文约 ${kept} 千字符（${actions}；完整记录仍在本地）`, 'info', 5000);
             }
             console.info('[上下文] 上限', report.budget, '实际', report.total, '原', report.original,
                 '前置(卡/世界书)', report.headChars, '省略条数', report.dropped);
         };
 
         const sendMessage = async () => {
+            if (chatImporting.value) return;
             // 系统指令只在开启时才随消息发出；关掉后输入内容保留，不丢
             const directiveText = settings.systemDirectiveEnabled ? String(systemDirectiveInput.value || '').trim() : '';
             if ((!userInput.value.trim() && !directiveText && pendingChatImages.value.length === 0 && !pendingCardInteraction.value) || isConversationBusy.value || isRecognizingImages.value) return;
@@ -7069,7 +7278,9 @@ const app = createApp({
         };
 
         const clearChat = () => {
+            if (chatImporting.value) return;
             confirmAction('确定要清空聊天记录吗？记忆也将一并清空，此操作无法撤销。', () => {
+                if (chatImporting.value) return;
                 clearPendingChatImages();
                 clearPendingCardInteraction();
                 abortConversationBackgroundWork();
@@ -7136,6 +7347,7 @@ const app = createApp({
         };
 
         const editMessage = (index) => {
+            if (chatImporting.value) return;
             const msg = chatHistory.value[index];
             if (msg) {
                 const messageEl = chatContainer.value?.querySelector(`[data-chat-index="${index}"] .message-content-wrapper`);
@@ -7162,6 +7374,7 @@ const app = createApp({
         };
 
         const saveEditMessage = async (index) => {
+            if (chatImporting.value) return;
             const msg = chatHistory.value[index];
             if (msg) {
                 const contentChanged = String(msg.editMessageContent || '') !== String(msg.originalEditMessageContent || '');
@@ -7508,6 +7721,13 @@ const app = createApp({
         const actionSuggestions = ref([]);
         const actionSuggestionsLoading = ref(false);
         let actionSuggestionSeq = 0;
+        let sceneTaskEpoch = 0;
+        const captureSceneTask = () => {
+            const epoch = sceneTaskEpoch;
+            const scope = getCurrentStoryBranchScopeId();
+            const history = chatHistory.value;
+            return () => epoch === sceneTaskEpoch && scope === getCurrentStoryBranchScopeId() && history === chatHistory.value;
+        };
 
         const sideModelId = () => {
             const dedicated = String(settings.suggestModel || '').trim();
@@ -7558,6 +7778,7 @@ const app = createApp({
             const model = sideModelId();
             if (!model) return;
             const seq = ++actionSuggestionSeq;
+            const isCurrent = captureSceneTask();
             actionSuggestionsLoading.value = true;
             try {
                 const result = await window.RPHubSideTasks.enqueue('行动建议', (signal) => requestTrackedChatCompletion({
@@ -7571,7 +7792,7 @@ const app = createApp({
                     stream: false,
                     signal
                 }, 'uiTemplate'), { timeoutMs: 45000 });
-                if (seq !== actionSuggestionSeq) return;
+                if (seq !== actionSuggestionSeq || !isCurrent()) return;
                 const parsed = parseLooseJson(result?.content);
                 const list = Array.isArray(parsed) ? parsed : (parsed?.suggestions || parsed?.actions || []);
                 actionSuggestions.value = (Array.isArray(list) ? list : [])
@@ -7701,6 +7922,7 @@ const app = createApp({
                 .join('\n');
             npcDossier.status = 'running';
             npcDossier.error = '';
+            const isCurrent = captureSceneTask();
             try {
                 const result = await window.RPHubSideTasks.enqueue('认知扫描', (signal) => requestTrackedChatCompletion({
                     model,
@@ -7719,6 +7941,7 @@ const app = createApp({
                     stream: false,
                     signal
                 }, 'uiTemplate'), { timeoutMs: 90000 });
+                if (!isCurrent()) return;
                 const parsed = parseLooseJson(result?.content);
                 if (!parsed || typeof parsed !== 'object') throw new Error('模型没有返回可解析的结果');
                 npcDossier.stance = String(parsed.stance || '').trim();
@@ -7734,6 +7957,7 @@ const app = createApp({
                 npcDossier.status = 'ready';
                 persistNpcDossier();
             } catch (error) {
+                if (!isCurrent()) return;
                 npcDossier.status = 'error';
                 npcDossier.error = error?.message || '分析失败';
                 showToast(`认知扫描失败：${npcDossier.error}`, 'warning');
@@ -7870,6 +8094,7 @@ const app = createApp({
                 return;
             }
             const digest = buildSceneDigest(10, 3000);
+            const isCurrent = captureSceneTask();
             isTimeSkipping.value = true;
             try {
                 const result = await window.RPHubSideTasks.enqueue('时间跳跃', (signal) => requestTrackedChatCompletion({
@@ -7886,6 +8111,7 @@ const app = createApp({
                     stream: false,
                     signal
                 }, 'uiTemplate'), { timeoutMs: 60000 });
+                if (!isCurrent()) return;
                 const transitionText = String(result?.content || '').trim();
                 if (!transitionText) throw new Error('模型未返回转场正文');
                 // 以环境转场形式插入历史
@@ -7904,11 +8130,21 @@ const app = createApp({
                 // 转场完成后自动触发一次行动建议
                 nextTick(generateActionSuggestions);
             } catch (error) {
+                if (!isCurrent()) return;
                 showToast(`转场生成失败：${error?.message || '未知错误'}`, 'warning');
             } finally {
-                isTimeSkipping.value = false;
+                if (isCurrent()) isTimeSkipping.value = false;
             }
         };
+        watch(() => getCurrentStoryBranchScopeId(), () => {
+            sceneTaskEpoch++;
+            resetActionSuggestions();
+            npcDossier.status = 'idle';
+            npcDossier.stance = '';
+            npcDossier.error = '';
+            isTimeSkipping.value = false;
+            window.RPHubSideTasks?.clear('角色或分支已切换');
+        });
 
         // ── 自然打字呼吸感 (Organic Pacing) ───────────────────────────
         // 流式输出时，在标点符号处产生轻微拟真停顿，缓解机械打字机感
@@ -8037,6 +8273,7 @@ const app = createApp({
         };
 
         const deleteMessage = (index) => {
+            if (chatImporting.value) return;
             const targetMessage = chatHistory.value[index];
             if (!targetMessage || !canDeleteMessage(index)) return;
             const deletesUserTurn = targetMessage.role === 'user';
@@ -8044,6 +8281,7 @@ const app = createApp({
                 ? '确定要删除该轮次吗？该轮的相关项也将一并删除。'
                 : '确定要删除这条 AI 消息吗？该轮的相关项也将一并删除。';
             confirmAction(message, async () => {
+                if (chatImporting.value) return;
                 abortConversationBackgroundWork();
                 const snapshot = await ensureConversationMessageIds();
                 const removedIndexes = new Set([index]);
@@ -8079,6 +8317,7 @@ const app = createApp({
         };
 
         const regenerateMessage = async (index) => {
+            if (chatImporting.value) return;
             if (isGenerating.value) return;
 
             const startTime = Date.now(); // Record click time
@@ -8242,6 +8481,7 @@ const app = createApp({
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
         const generateResponse = async (startTime = null, options = {}) => {
+            if (chatImporting.value) return;
             const reuseGeneratingState = options.reuseGeneratingState === true;
             if (isGenerating.value && !reuseGeneratingState) return;
             const character = currentCharacter.value;
@@ -8754,7 +8994,7 @@ const app = createApp({
                         const cleanSourceContent = (source) => {
                             // Remove internal thinking/COT from history before sending, then restore only the retained recent blocks.
                             const parsedData = parseCot(source.content || '');
-                            let content = stripUiTemplateContextInjection(parsedData.main);
+                            let content = stripUiTemplateContextInjection(window.RPHubImageAssets.toContext(parsedData.main, source));
                             if (!settings.uiTemplateEnabled || !settings.uiTemplateMainModelAnalysis) content = stripUiTemplateUpdateBlock(content);
                             content = stripMemoryCitations(stripDisabledImageGenContext(stripNextResponsePrompt(content)));
                             const recentThinking = source.role === 'assistant' ? recentThinkingByMessage.get(source) : '';
@@ -8795,7 +9035,7 @@ const app = createApp({
                             _classicMemory: m._classicMemory === true
                         };
                     })
-                    .filter(m => String(m.content || '').trim())
+                    .filter(m => String(m.content || '').trim() || getMessageImages(m).length > 0)
                 );
                 await markPrepStage('世界书注入与正则');
                 appendPendingUiTemplateCorrection(messages);
@@ -8919,8 +9159,8 @@ const app = createApp({
                 // 放在搬移用户消息之前，后面的 inputIndex 才和裁剪后的数组对得上。
                 prepStep.value = '上下文预算裁剪';
                 const contextReport = trimContextToBudget(messages, settings.contextBudget, historyStartIndex);
-                if (contextReport.dropped > 0) {
-                    messages = contextReport.messages;
+                messages = contextReport.messages;
+                if (contextReport.dropped > 0 || contextReport.clipped > 0) {
                     notifyContextTrim(contextReport);
                 } else {
                     window.__rphubLastContext = contextReport;
@@ -10053,7 +10293,7 @@ const app = createApp({
                                 limit: SUMMARY_RECALL_LIMIT, extraLimit: 3
                             })
                                 .sort((a, b) => a.turn - b.turn)
-                                .map(item => ({ ...item, score: item.cos }));
+                                .map(item => ({ ...item, recallPriority: Number.isFinite(item.score) ? item.score : -Infinity, score: item.cos }));
                         }
                     } catch (error) {
                         if (signal?.aborted || error.name === 'AbortError') throw error;
@@ -10065,7 +10305,7 @@ const app = createApp({
                     limit: SUMMARY_RECALL_LIMIT, extraLimit: 3
                 })
                     .sort((a, b) => a.turn - b.turn)
-                    .map(item => ({ ...item, score: item.cos }));
+                    .map(item => ({ ...item, recallPriority: Number.isFinite(item.score) ? item.score : -Infinity, score: item.cos }));
             } catch (error) {
                 if (signal?.aborted || error.name === 'AbortError') throw error;
                 if (isCurrent()) {
@@ -10092,7 +10332,8 @@ const app = createApp({
             if (!message || typeof message.content !== 'string') return '';
             const parsedData = parseCot(message.content || '');
             const cleanMain = stripUiTemplateContextInjection(parsedData.main || '');
-            return trimMemoryText(stripMemoryCitations(stripDisabledImageGenContext(stripNextResponsePrompt(stripUiTemplateUpdateBlock(cleanMain)))), 5000);
+            // 在完整正文里匹配，再由 buildKeywordToolSnippet 截取返回片段；不能先截断导致长楼层末尾查不到。
+            return String(stripMemoryCitations(stripDisabledImageGenContext(stripNextResponsePrompt(stripUiTemplateUpdateBlock(cleanMain))))).trim();
         };
 
         const buildKeywordToolSnippet = (text, matchedTerms) => {
@@ -11128,7 +11369,6 @@ const app = createApp({
                 regexScripts: characterRegexScripts,
                 uiTemplates: (editingCharacter.data.uiTemplates || []).map(template => normalizeUiTemplate({ ...template, scope: 'character' }))
             };
-            delete normalizedCharacterData.scenario;
             if (editingCharacter.id !== undefined) {
                 characters.value[editingCharacter.id] = normalizedCharacterData;
             } else {
@@ -11629,6 +11869,7 @@ const app = createApp({
         };
 
         const saveCurrentStoryBranchState = async (switchEpoch = null) => {
+            if (chatImporting.value) return false;
             const char = currentCharacter.value;
             const storyScopeId = getCurrentStoryBranchScopeId();
             if (!char?.uuid || !storyScopeId) return true;
@@ -11681,6 +11922,7 @@ const app = createApp({
         };
 
         const saveStoryBranchName = async () => {
+            if (chatImporting.value) return;
             const target = storyBranches.value.find(branch => branch.id === selectedStoryBranchId.value);
             const name = storyBranchNameDraft.value.trim().replace(/\s+/g, ' ').slice(0, 30);
             if (!target || storyBranchSwitching.value) return;
@@ -11717,6 +11959,7 @@ const app = createApp({
         };
 
         const deleteSelectedStoryBranch = () => {
+            if (chatImporting.value) return;
             const target = storyBranches.value.find(branch => branch.id === selectedStoryBranchId.value);
             const char = currentCharacter.value;
             if (!target || !char?.uuid) return;
@@ -11768,6 +12011,7 @@ const app = createApp({
         };
 
         const createStoryBranch = async (forkMessageIndex = null) => {
+            if (chatImporting.value) return;
             const char = currentCharacter.value;
             if (!char?.uuid || storyBranchSwitching.value) return;
             const forkFromMessage = Number.isInteger(forkMessageIndex);
@@ -11891,6 +12135,7 @@ const app = createApp({
         };
 
         const switchStoryBranch = async (branchId, options = {}) => {
+            if (chatImporting.value) return;
             const { closeModal = true, notify = true } = options;
             const char = currentCharacter.value;
             const target = storyBranches.value.find(branch => branch.id === branchId);
@@ -11971,6 +12216,7 @@ const app = createApp({
         };
 
         const selectCharacter = async (index, isNewImport = false, { silent = false } = {}) => {
+            if (chatImporting.value) return false;
             const char = characters.value[index];
             if (!char) {
                 showToast('角色不存在，无法读取聊天记录', 'error');
@@ -12159,15 +12405,23 @@ const app = createApp({
             editingWorldInfo.data.keys = parseWorldInfoKeysText(worldInfoKeysText.value, editingWorldInfo.data.useRegex);
         };
 
-        const importCharacterData = async (rawData, avatarUrl, { askImageGeneration = true, activate = true } = {}) => {
+        const importCharacterData = async (rawData, avatarUrl, { askImageGeneration = true, activate = true, updateUuid = '' } = {}) => {
             const imported = cardUtils.parseImportedCharacterCard(rawData);
+            const existingIndex = updateUuid ? characters.value.findIndex(item => item.uuid === updateUuid) : -1;
+            if (updateUuid && existingIndex < 0) throw new Error('待更新角色不存在');
+            const existing = existingIndex >= 0 ? characters.value[existingIndex] : null;
             const char = {
+                ...(existing ? cloneForStorage(existing) : {}),
                 name: imported.name,
                 description: imported.description,
                 first_mes: imported.first_mes,
                 avatar: avatarUrl || defaultAvatar,
                 personality: imported.personality,
                 creator_notes: imported.creator_notes,
+                scenario: imported.scenario, mes_example: imported.mes_example,
+                system_prompt: imported.system_prompt, post_history_instructions: imported.post_history_instructions,
+                alternate_greetings: imported.alternate_greetings, tags: imported.tags,
+                creator: imported.creator, character_version: imported.character_version,
                 worldInfo: imported.worldInfoEntries
                     .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'character' }))
                     .filter(entry => entry.scope !== 'global'),
@@ -12183,16 +12437,21 @@ const app = createApp({
                     scope: 'character'
                 })),
                 recentGenerationTimes: [],
-                uuid: generateUUID(),
-                createdAt: Date.now()
+                uuid: existing?.uuid || generateUUID(),
+                version: existing ? (Number(existing.version) || 1) + 1 : 1,
+                createdAt: existing?.createdAt || Date.now()
             };
 
-            characters.value.push(char);
+            if (existingIndex >= 0) characters.value[existingIndex] = char;
+            else characters.value.push(char);
             try {
                 await saveCharactersNow();
             } catch (error) {
-                const index = characters.value.findIndex(item => item.uuid === char.uuid);
-                if (index >= 0) characters.value.splice(index, 1);
+                if (existingIndex >= 0) characters.value[existingIndex] = existing;
+                else {
+                    const index = characters.value.findIndex(item => item.uuid === char.uuid);
+                    if (index >= 0) characters.value.splice(index, 1);
+                }
                 throw error;
             }
 
@@ -12225,6 +12484,7 @@ const app = createApp({
 
             const normalizedBranches = normalizeStoryBranches(sourceChar, {
                 branches: branchPayloads.map(branch => ({
+                    ...cloneForStorage(branch),
                     id: String(branch?.id || '').trim() || STORY_BRANCH_MAIN_ID,
                     name: branch?.name,
                     parentId: branch?.parentId,
@@ -12524,7 +12784,8 @@ const app = createApp({
             for (let branchIndex = 0; branchIndex < branches.length; branchIndex++) {
                 const branch = branches[branchIndex];
                 if (branchIndex) yield ',';
-                yield `{"id":${JSON.stringify(branch.id)},"name":${JSON.stringify(branch.name)},"parentId":${JSON.stringify(branch.parentId ?? null)},"createdAt":${Number(branch.createdAt) || Date.now()},"forkFloor":${Number(branch.forkFloor) || 0},"messages":[`;
+                const { messages, memories, ...metadata } = branch;
+                yield JSON.stringify(metadata).slice(0, -1) + ',"messages":[';
                 for (let messageIndex = 0; messageIndex < branch.messages.length; messageIndex++) {
                     if (messageIndex) yield ',';
                     yield JSON.stringify(branch.messages[messageIndex]);
@@ -12570,6 +12831,7 @@ const app = createApp({
                     }
                     const memories = (await getScopedStoredValue('classic_memories', scopeId)) || [];
                     branchPayloads.push({
+                        ...cloneForStorage(branch),
                         id: branch.id,
                         name: branch.name,
                         parentId: branch.parentId ?? null,
@@ -13396,7 +13658,7 @@ const app = createApp({
                 const ok = attachUiTemplateBlocksToLastAssistant();
                 showToast(ok ? 'UI 块已重挂到最新回复' : '当前没有可挂载的 AI 回复', ok ? 'success' : 'info');
             },
-            exportFullChat, importFullChat,
+            exportFullChat, importFullChat, chatImporting,
             chatNotesState, saveChatNotes: () => chatNotes.saveSceneNote(),
             setNarrativeGranularity: (value) => chatNotes.setGranularity(value),
             narrativeGranularityOptions: chatNotes.granularityOptions,
@@ -13443,7 +13705,7 @@ const app = createApp({
             isBatchDeleteMode, isNavigationOpen, selectedCharacterIndices, toggleBatchDeleteMode, toggleCharacterSelection, batchDeleteCharacters,
             handleAvatarUpload, importCharacter, importCharacterData,
             createPreset, editPreset, savePreset, deletePreset,
-            renderMarkdown, messageUsesWideLayout, parseCot, closeCharacterEditor: () => showCharacterEditor.value = false,
+            renderMarkdown, renderChatMessage, messageUsesWideLayout, parseCot, closeCharacterEditor: () => showCharacterEditor.value = false,
             openExportModal: (type) => {
                 exportType.value = type;
                 selectedExportIndices.value.clear();

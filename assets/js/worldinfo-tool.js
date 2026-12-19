@@ -394,9 +394,27 @@
                 : pool;
 
             const pageSize = limits.listPageSize;
-            const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+            // 条数与字数共同决定真实页边界，否则第1页被字数截短后翻页会跳过中间条目。
+            const pages = [];
+            let current = { rows: [], body: '', truncated: false };
+            for (const item of filtered) {
+                const parts = [`#${item.id}`, item.title];
+                if (item.keys.length) parts.push(`关键词：${item.keys.slice(0, 8).join('、')}`);
+                if (item.secondaryKeys.length) parts.push(`二级：${item.secondaryKeys.slice(0, 6).join('、')}`);
+                if (item.alreadyInContext) parts.push('已在上下文');
+                const raw = `[${parts[0]}] ${parts.slice(1).join(' · ')}`;
+                const row = raw.length > charLimit ? raw.slice(0, Math.max(0, charLimit - 1)) + '…' : raw;
+                if (current.rows.length && (current.rows.length >= pageSize || current.body.length + 1 + row.length > charLimit)) {
+                    pages.push(current);
+                    current = { rows: [], body: '', truncated: false };
+                }
+                current.body += (current.rows.length ? '\n' : '') + row;
+                current.rows.push({ id: item.id, title: item.title });
+                current.truncated ||= row !== raw;
+            }
+            if (current.rows.length) pages.push(current);
+            const totalPages = Math.max(1, pages.length);
             const page = clampInt(args.page, 1, totalPages, 1);
-            const slice = filtered.slice((page - 1) * pageSize, page * pageSize);
 
             const baseMeta = {
                 action: 'list',
@@ -420,32 +438,13 @@
                 };
             }
 
-            const rows = [];
-            let body = '';
-            let truncatedByCharLimit = false;
-            for (const item of slice) {
-                const keyText = item.keys.slice(0, 8).join('、');
-                const secText = item.secondaryKeys.slice(0, 6).join('、');
-                const parts = [`#${item.id}`, item.title];
-                if (keyText) parts.push(`关键词：${keyText}`);
-                if (secText) parts.push(`二级：${secText}`);
-                if (item.alreadyInContext) parts.push('已在上下文');
-                // 目录行：只给编号 / 标题 / 关键词，绝不带正文
-                const row = `[${parts[0]}] ${parts.slice(1).join(' · ')}`;
-                const gap = rows.length ? 1 : 0;
-                if (rows.length > 0 && body.length + gap + row.length > charLimit) {
-                    truncatedByCharLimit = true;
-                    break;
-                }
-                body = rows.length ? `${body}\n${row}` : row;
-                rows.push({ id: item.id, title: item.title });
-            }
+            const { rows, body, truncated: truncatedByCharLimit } = pages[page - 1];
 
             const filterText = queryText ? ` · 筛选「${queryText}」` : '';
             const head = `【世界书目录${filterText} · 第 ${page}/${totalPages} 页】共 ${filtered.length} 条，本页 ${rows.length} 条`;
             const notes = [];
             if (page < totalPages) notes.push(`还有第 ${page + 1}–${totalPages} 页，用 page 参数继续翻。`);
-            if (truncatedByCharLimit) notes.push('本页行数已达单次字数上限，剩余条目请翻页查看。');
+            if (truncatedByCharLimit) notes.push('本页有超长标题或关键词被缩短，编号已保留；完整内容请按编号 read。');
             notes.push('目录不含正文：先用 action=read + entry_ids 精读需要的编号。');
             const text = [head].concat(notes, ['', body]).join('\n');
 
@@ -582,7 +581,7 @@
         const describeLimits = (tool) => {
             const count = resolveResultCount(tool);
             const chars = resolveMaxChars(tool);
-            return `每次最多返回 ${count} 条（${limits.minResultCount}–${limits.maxResultCount} 条可调），单次正文总字数上限 ${chars} 字（${limits.minChars}–${limits.maxChars} 字，步长 ${limits.charStep}），action=list 每页 ${limits.listPageSize} 条。`;
+            return `每次最多返回 ${count} 条（${limits.minResultCount}–${limits.maxResultCount} 条可调），单次正文总字数上限 ${chars} 字（${limits.minChars}–${limits.maxChars} 字，步长 ${limits.charStep}），action=list 每页最多 ${limits.listPageSize} 条，按字数预算连续分页。`;
         };
 
         // OpenAI function calling 定义：search / list / read 三个 action

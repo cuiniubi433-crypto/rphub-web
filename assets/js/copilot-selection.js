@@ -59,7 +59,11 @@
         for (const item of norm.history || []) {
             const changes = projectChanges(item.changes || item);
             const signature = JSON.stringify(changes);
-            if (signature === previousSignature) continue;
+            if (signature === previousSignature) {
+                // 定稿项消去后，重复快照应对应最后一次尚未定稿的操作，而非已定稿项。
+                remaining.history[remaining.history.length - 1].meta = item.meta || {};
+                continue;
+            }
             remaining.history.push({ changes, meta: item.meta || {} });
             previousSignature = signature;
         }

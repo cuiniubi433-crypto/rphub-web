@@ -5,6 +5,11 @@
     const PROMPT_LIMIT = 1800;
     const TAG_LIMIT = 300;
     const DEFAULT_APPEARANCE_HINT = '';
+    const IMAGE_SIZE_ALIASES = Object.freeze({
+        '竖图': '1024x1536',
+        '横图': '1536x1024',
+        '方图': '1024x1024'
+    });
 
     const text = value => (value === undefined || value === null ? '' : String(value));
     const asArray = value => (Array.isArray(value) ? value : []);
@@ -90,11 +95,14 @@
             busy: false,
             error: '',
             resultUrl: '',
+            resultPrompt: '',
             selectedText: '',
             content: ''
         });
         // 没有 Vue 时退化成普通对象，模块照常可加载、可用。
         const state = vue && typeof vue.reactive === 'function' ? vue.reactive(initialState()) : initialState();
+        // 关闭或改开另一条消息后，旧请求可能仍在上游执行；其迟到结果不得回写新弹窗。
+        let generationEpoch = 0;
 
         const safeCall = (fn, ...args) => {
             if (typeof fn !== 'function') return undefined;
@@ -104,11 +112,12 @@
 
         const configNow = () => {
             const config = safeCall(getImageConfig) || {};
+            const size = text(config.size).trim();
             return {
                 apiUrl: text(config.apiUrl).trim(),
                 apiKey: text(config.apiKey).trim(),
                 model: text(config.model).trim(),
-                size: text(config.size).trim(),
+                size: Object.prototype.hasOwnProperty.call(IMAGE_SIZE_ALIASES, size) ? IMAGE_SIZE_ALIASES[size] : size,
                 negativePrompt: text(config.negativePrompt).trim(),
                 playerName: text(config.playerName ?? config.userName).trim(),
                 extra: (config.extra && typeof config.extra === 'object')
@@ -177,6 +186,7 @@
         // 打开弹窗并初始化：有选区就打到对应段落，否则落到最后一段（正文末尾）。
         // options 支持 { selectedText, content }；也可以直接把消息对象当第一个参数传进来。
         const open = (msgIndex, openOptions = {}) => {
+            generationEpoch += 1;
             const asMessage = Boolean(msgIndex) && typeof msgIndex === 'object';
             const index = asMessage ? Number(openOptions.msgIndex ?? msgIndex.index ?? -1) : Number(msgIndex);
             const content = text(openOptions.content ?? (asMessage ? msgIndex.content : ''));
@@ -189,6 +199,7 @@
             state.busy = false;
             state.error = '';
             state.resultUrl = '';
+            state.resultPrompt = '';
             state.content = content;
 
             const paragraphs = extractParagraphs(content);
@@ -207,6 +218,7 @@
         };
 
         const close = () => {
+            generationEpoch += 1;
             state.open = false;
             state.busy = false;
             state.error = '';
@@ -220,7 +232,7 @@
             return null;
         };
 
-        // 生成图片：成功写 state.resultUrl；失败写 state.error，并保留上一次成功的 resultUrl。
+        // 成品 URL 与实际请求 prompt 成对保存；失败保留上一对，不能用后来编辑的标签描述旧图。
         const run = async () => {
             if (state.busy) return '';
             const config = configNow();
@@ -245,6 +257,8 @@
                 return '';
             }
 
+            const epoch = ++generationEpoch;
+            const isCurrent = () => epoch === generationEpoch;
             state.busy = true;
             state.error = '';
             try {
@@ -257,16 +271,19 @@
                     size: config.size,
                     extra: config.extra ?? config.advanced
                 });
+                if (!isCurrent()) return '';
                 const result = text(url).trim();
                 if (!result) throw new Error('生图接口没有返回可用的图片地址');
                 state.resultUrl = result;
+                state.resultPrompt = prompt;
                 return result;
             } catch (error) {
-                // 只写错误，不动 resultUrl：界面上还能看到上一次成功的图。
+                if (!isCurrent()) return '';
+                // 只写错误，不动 resultUrl/resultPrompt：上一次成功成品及其说明保持绑定。
                 state.error = text(error?.message || '生图失败').slice(0, 240);
                 return '';
             } finally {
-                state.busy = false;
+                if (isCurrent()) state.busy = false;
             }
         };
 
@@ -283,14 +300,23 @@
         };
 
         // 把图片标记插到目标段落之后（索引越界时插到末尾），返回新的 content。
+        // 宿主可传 { token } 插入已保存成品标记；省略时沿用 image### 的旧行为。
         // 不改动其它段落文本，只在插入点前后整理空行；不直接修改传入的 message。
-        const applyToMessage = (message) => {
+        const applyToMessage = (message, applyOptions = {}) => {
             const content = text(message?.content ?? message);
             const paragraphs = extractParagraphs(content);
             const index = Number(state.targetParagraphIdx);
             const chosen = Number.isInteger(index) && index >= 0 && index < paragraphs.length ? paragraphs[index] : null;
             const insertAt = chosen ? chosen.end : content.length;
-            const token = buildImageToken(chosen);
+            let token;
+            if (applyOptions != null && Object.prototype.hasOwnProperty.call(applyOptions, 'token')) {
+                if (typeof applyOptions.token !== 'string' || !applyOptions.token.trim()) {
+                    throw new TypeError('图片标记必须是非空字符串');
+                }
+                token = applyOptions.token.trim();
+            } else {
+                token = buildImageToken(chosen);
+            }
             const before = content.slice(0, insertAt).replace(/\n+$/, '');
             const after = content.slice(insertAt).replace(/^\n+/, '');
             if (!before) return after ? `${token}\n\n${after}` : token;

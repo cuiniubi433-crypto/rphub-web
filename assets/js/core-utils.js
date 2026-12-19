@@ -523,7 +523,7 @@ window.RPHubUtils = {
         else if (normalized.enabled === undefined) normalized.enabled = true;
         if (!normalized.name && normalized.scriptName) normalized.name = normalized.scriptName;
         if (!normalized.regex && normalized.findRegex) normalized.regex = normalized.findRegex;
-        if (!normalized.replacement && normalized.replaceString) normalized.replacement = normalized.replaceString;
+        if (normalized.replacement == null && normalized.replaceString != null) normalized.replacement = normalized.replaceString;
         if (!normalized.flags && normalized.regexFlags) normalized.flags = normalized.regexFlags;
         if (!normalized.flags) normalized.flags = 'g';
         if (!Array.isArray(normalized.placement)) normalized.placement = [1, 2];
@@ -554,7 +554,7 @@ window.RPHubUtils = {
                 normalized.regex = normalized.regex.slice(1, lastSlash);
             }
         }
-        if (!normalized.replacement && normalized.replaceString) normalized.replacement = normalized.replaceString;
+        if (normalized.replacement == null && normalized.replaceString != null) normalized.replacement = normalized.replaceString;
         if (!normalized.flags) normalized.flags = normalized.regexFlags || 'g';
         if (!normalized.placement) normalized.placement = script.placement || [1, 2];
         if (normalized.markdownOnly === undefined) normalized.markdownOnly = script.markdownOnly || false;
@@ -696,6 +696,14 @@ window.RPHubUtils = {
             personality: character.personality || '',
             first_mes: character.first_mes || '',
             creator_notes: character.creator_notes || character.creatorcomment || character.creator_comment || '',
+            scenario: character.scenario || '',
+            mes_example: character.mes_example || '',
+            system_prompt: character.system_prompt || '',
+            post_history_instructions: character.post_history_instructions || '',
+            alternate_greetings: Array.isArray(character.alternate_greetings) ? character.alternate_greetings : [],
+            tags: Array.isArray(character.tags) ? character.tags : [],
+            creator: character.creator || '',
+            character_version: character.character_version || '',
             regexScripts: Array.isArray(regexScripts) ? regexScripts : [],
             uiTemplates: Array.isArray(uiTemplates) ? uiTemplates : [],
             worldInfoEntries
@@ -784,6 +792,14 @@ window.RPHubUtils = {
             personality: character.personality,
             first_mes: character.first_mes,
             creator_notes: character.creator_notes || 'Exported from RolePlay Hub',
+            scenario: character.scenario || '',
+            mes_example: character.mes_example || '',
+            system_prompt: character.system_prompt || '',
+            post_history_instructions: character.post_history_instructions || '',
+            alternate_greetings: cloneJsonValue(character.alternate_greetings, []),
+            tags: cloneJsonValue(character.tags, []),
+            creator: character.creator || '',
+            character_version: character.character_version || '',
             ...(includeUiTemplates ? { uiTemplates } : {}),
             extensions: {
                 rp_hub_watermark: 'rp-hub',

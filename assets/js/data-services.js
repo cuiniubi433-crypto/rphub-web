@@ -103,11 +103,17 @@
     const legacyScopedStorageKey = (name, id) => `${legacyStorageKey(name)}_${id}`;
 
     const dbSetTo = (targetDb, key, value, options) => new Promise((resolve, reject) => {
-        const request = targetDb.transaction(['store'], 'readwrite')
-            .objectStore('store')
-            .put(options.clone === false ? value : cloneForStorage(value), key);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
+        const tx = targetDb.transaction(['store'], 'readwrite');
+        // 单个请求 success 后事务仍可能回滚；只有 complete 才代表数据已提交。
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new DOMException('写入事务已取消', 'AbortError'));
+        tx.onerror = (event) => reject(tx.error || event.target?.error || new Error('写入事务失败'));
+        try {
+            tx.objectStore('store').put(options.clone === false ? value : cloneForStorage(value), key);
+        } catch (error) {
+            try { tx.abort(); } catch (_) { }
+            reject(error);
+        }
     });
 
     const dbSet = async (key, value, options = {}) => {
@@ -148,9 +154,16 @@
     };
 
     const dbDeleteFrom = (targetDb, key) => new Promise((resolve, reject) => {
-        const request = targetDb.transaction(['store'], 'readwrite').objectStore('store').delete(key);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
+        const tx = targetDb.transaction(['store'], 'readwrite');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new DOMException('删除事务已取消', 'AbortError'));
+        tx.onerror = (event) => reject(tx.error || event.target?.error || new Error('删除事务失败'));
+        try {
+            tx.objectStore('store').delete(key);
+        } catch (error) {
+            try { tx.abort(); } catch (_) { }
+            reject(error);
+        }
     });
 
     const dbDeleteWithLegacy = async (key, oldKey) => {
@@ -451,30 +464,33 @@
             userTextChars: Math.max(60, Number(options.userTextChars) || MEMORY_RECALL_USER_TEXT_CHARS),
             summaryChars: Math.max(120, Number(options.summaryChars) || MEMORY_RECALL_SUMMARY_CHARS)
         };
-        // 顺序即相关度顺序（调用方已经排好），预算花完就收手，后面的整条不展开。
+        // 调用方为叙事连贯可能已按时间排列；先依相关度选保留集，再按时间展示。
+        // recallPriority 保留重排/综合分，score 仍用于向模型展示原始相似度。
+        const priority = memory => Number.isFinite(memory.recallPriority) ? memory.recallPriority
+            : Number.isFinite(memory.score) ? memory.score : -Infinity;
+        const ranked = list.slice().sort((a, b) => priority(b) - priority(a));
         const kept = [];
         let used = 0;
         let omitted = 0;
-        for (const memory of list) {
+        for (const memory of ranked) {
             const fragment = buildRecallFragment(memory, fragmentOptions);
             if (kept.length > 0 && used + fragment.chars > maxChars) { omitted += 1; continue; }
-            kept.push(fragment.text);
+            kept.push({ memory, text: fragment.text });
             used += fragment.chars;
         }
-        if (omitted > 0) {
-            kept.push(`  <omitted count="${omitted}" reason="相关度较低，本轮未展开；不要据此补写这些情节"/>`);
-        }
+        const fragments = kept.sort((a, b) => (Number(a.memory.turn) || 0) - (Number(b.memory.turn) || 0)).map(fragment => fragment.text);
+        if (omitted > 0) fragments.push(`  <omitted count="${omitted}" reason="相关度较低，本轮未展开；不要据此补写这些情节"/>`);
         const block = [
             '<enhanced_memory_recall>',
             ...BUILTIN_PROMPTS.enhancedMemoryRecallDescription,
-            ...kept,
+            ...fragments,
             '</enhanced_memory_recall>'
         ].join('\n');
         return messages.map((message, messageIndex) => messageIndex === index
             ? {
                 ...message,
                 content: `${message.content}\n\n${block}`,
-                _enhancedMemoryRecallCount: kept.length - (omitted > 0 ? 1 : 0),
+                _enhancedMemoryRecallCount: kept.length,
                 _enhancedMemoryRecallChars: block.length
             }
             : message);
