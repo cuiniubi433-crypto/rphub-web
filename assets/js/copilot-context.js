@@ -92,25 +92,31 @@
             const original = sizeOf(messages);
             let droppedHistory = 0;
             let droppedRounds = 0;
-            let output = messages.slice();
-            const assemble = () => [
-                ...base.slice(0, 2),
-                { role: 'system', content: `上下文预算提示：已省略更早副驾对话 ${droppedHistory} 条、较早工具轮次 ${droppedRounds} 组。当前索引、玩家最新输入和最近完整工具结果保持原文；需要旧原文请按需重新读取，不要猜测已省略内容。` },
-                ...history.flat(), ...current, ...rounds.flat()
-            ];
-            while (sizeOf(output) > MAX_REQUEST_CHARS) {
-                if (history.length) droppedHistory += history.shift().length;
+            let total = original, remaining = original, historyStart = 0, toolIndex = 0;
+            let notice = null;
+            // 删除非空分组的净成本：去掉 []，加上与前一条消息间的逗号。
+            // 每组最多序列化一次；只在最后组装一次请求。
+            while (total > MAX_REQUEST_CHARS) {
+                let removed;
+                if (historyStart < history.length) {
+                    removed = history[historyStart++];
+                    droppedHistory += removed.length;
+                }
                 else {
-                    const removable = rounds.slice(0, -1).findIndex(removableRound);
-                    if (removable < 0) throw new Error('副驾本轮必需文本超过 8 万字符，请缩小本次输入或工具读取范围后重试；本地记录保持完整。');
-                    rounds.splice(removable, 1);
+                    while (toolIndex < rounds.length - 1 && !removableRound(rounds[toolIndex])) toolIndex++;
+                    if (toolIndex >= rounds.length - 1) throw new Error('副驾本轮必需文本超过 8 万字符，请缩小本次输入或工具读取范围后重试；本地记录保持完整。');
+                    removed = rounds[toolIndex];
+                    rounds[toolIndex++] = [];
                     droppedRounds++;
                 }
-                output = assemble();
+                remaining -= sizeOf(removed) - 1;
+                notice = { role: 'system', content: `上下文预算提示：已省略更早副驾对话 ${droppedHistory} 条、较早工具轮次 ${droppedRounds} 组。当前索引、玩家最新输入和最近完整工具结果保持原文；需要旧原文请按需重新读取，不要猜测已省略内容。` };
+                total = remaining + sizeOf([notice]) - 1;
             }
+            const output = notice ? [...base.slice(0, 2), notice, ...history.slice(historyStart).flat(), ...current, ...rounds.flat()] : messages.slice();
             return {
                 messages: output,
-                report: { original, total: sizeOf(output), budget: MAX_REQUEST_CHARS, droppedHistory, droppedRounds }
+                report: { original, total, budget: MAX_REQUEST_CHARS, droppedHistory, droppedRounds }
             };
         };
     }

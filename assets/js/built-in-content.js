@@ -828,7 +828,9 @@ ${closingInstruction}
 // --- Update announcement (keep this section at the bottom) ---
 window.RPHubLatestUpdate = Object.freeze({
     id: 10320,
-    title: '网站公告',
+    title: '更新记录',
+    // 历史公告不再打断首屏和首次设置；远程更新事件仍由通知组件接收。
+    passive: true,
     content: `
 ### RP-Hub 2.3.7
 

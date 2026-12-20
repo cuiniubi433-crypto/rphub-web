@@ -166,7 +166,12 @@
                 else if (typeof item === 'number' && Number.isFinite(item)) ids.add(item);
                 else if (item && typeof item === 'object') {
                     refs.add(item);
-                    signatures.add(entrySignature(item));
+                    if (typeof item.id === 'number' && Number.isFinite(item.id)) ids.add(item.id);
+                    if (typeof item.uid === 'number' && Number.isFinite(item.uid)) ids.add(`uid:${item.uid}`);
+                    else if (typeof item.uid === 'string' && item.uid.trim()) ids.add(`uid:${item.uid.trim()}`);
+                    const sig = entrySignature(item);
+                    if (sig !== '\u0000') signatures.add(sig);
+                    if (typeof item.name === 'string' && item.name.trim()) signatures.add(`__name__:${item.name.trim()}`);
                 }
             });
             return { refs, signatures, ids };
@@ -218,6 +223,8 @@
                     alreadyInContext: triggered.refs.has(entry)
                         || triggered.signatures.has(signature)
                         || triggered.ids.has(id)
+                        || (entry.uid !== undefined && entry.uid !== null && String(entry.uid).trim() !== '' && triggered.ids.has(`uid:${String(entry.uid).trim()}`))
+                        || triggered.signatures.has(`__name__:${applyPlaceholders(entry.comment) || toText(entry.comment).trim()}`)
                 });
             });
             return pool;
@@ -228,7 +235,10 @@
 
         // 字数上限打包：逐条累加「标题行 + 正文」，塞不下就截断并标记；与 APK
         // packWorldInfoEntriesUnderCharCap 的策略一致（保留第一条、剩余位置不足 80 字即停）。
-        const packWorldInfoEntriesUnderCharCap = (items, charLimit) => {
+        // 当 options.compactInContext 为 true 时，已经在上下文里完整注入过的条目在 search 阶段
+        // 只返回编号与短提示，避免把同一段正文重复塞进工具回执（action=read 仍返回完整正文）。
+        const packWorldInfoEntriesUnderCharCap = (items, charLimit, options = {}) => {
+            const compactInContext = options && options.compactInContext === true;
             const packed = [];
             let body = '';
             let truncatedByCharLimit = false;
@@ -237,7 +247,10 @@
                 const header = formatItemHeader(item);
                 const gap = packed.length ? 2 : 0; // 块之间的空行
                 const available = charLimit - (body.length + gap + header.length + 1);
-                let content = toText(item.content);
+                const isCompacted = compactInContext && Boolean(item.alreadyInContext);
+                let content = isCompacted
+                    ? `（此条目已在当前上下文中，省略重复正文；如需再次核对全文请用 action=read + entry_ids:[${item.id}]）`
+                    : toText(item.content);
                 let truncated = false;
                 if (content.length > available) {
                     // 剩下的位置连一条新条目的标题都放不下时直接收工
@@ -260,7 +273,8 @@
                     scope: item.scope,
                     content,
                     truncated,
-                    alreadyInContext: Boolean(item.alreadyInContext)
+                    alreadyInContext: Boolean(item.alreadyInContext),
+                    ...(isCompacted ? { omittedDuplicate: true } : {})
                 });
                 if (truncated) break;
             }
@@ -357,7 +371,7 @@
             }
 
             const top = scored.slice(0, maxEntries);
-            const { packed, body, totalChars, truncatedByCharLimit } = packWorldInfoEntriesUnderCharCap(top, charLimit);
+            const { packed, body, totalChars, truncatedByCharLimit } = packWorldInfoEntriesUnderCharCap(top, charLimit, { compactInContext: true });
 
             const head = `【世界书检索 · 关键词「${queryText}」】命中 ${scored.length} 条，返回 ${packed.length} 条（${totalChars} 字）`;
             const notes = [];

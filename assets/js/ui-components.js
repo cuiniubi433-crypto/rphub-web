@@ -303,70 +303,82 @@
             const syncTheme = event => { isDark.value = event.detail === 'dark'; };
             const toggleTheme = () => window.RPHubTheme.set(isDark.value ? 'light' : 'dark');
             onMounted(() => window.addEventListener('rphub-theme-change', syncTheme));
-            onBeforeUnmount(() => window.removeEventListener('rphub-theme-change', syncTheme));
             const panel = ref(null);
-            const position = ref({});
-            const centered = ref(false);
             let returnFocus = null;
+            let disposed = false;
             const sections = [
                 { label: '对话与角色', items: primaryItems },
                 { label: '创作', items: createItems },
                 { label: '资料', items: dataItems },
                 { label: '系统', items: systemItems }
             ].filter(section => section.items.length);
-            // Running index for the opening cascade (--i in CSS).
             let order = 0;
-            sections.forEach(section => { section.offset = order; order += section.items.length + 1; });
-            const footerOrder = order;
+            sections.forEach(section => { section.offset = order; order += section.items.length; });
             const selectView = view => {
                 emit('update:current-view', view);
                 emit('close');
             };
-            watch(() => props.open, async open => {
-                if (!open) return;
-                returnFocus = document.activeElement;
-                centered.value = ['novel', 'square'].includes(props.currentView);
-                await nextTick();
-                if (!props.open || !panel.value) return;
-                const anchor = returnFocus?.getBoundingClientRect();
-                position.value = centered.value ? {} : {
-                    left: Math.max(12, Math.min(anchor?.left || 12, window.innerWidth - panel.value.offsetWidth - 12)) + 'px',
-                    top: Math.max(12, Math.min((anchor?.bottom || 48) + 10, window.innerHeight - panel.value.offsetHeight - 12)) + 'px'
-                };
-                (panel.value.querySelector('[aria-current="page"]') || panel.value).focus({ preventScroll: true });
-            });
+            const focusableButtons = () => [...(panel.value?.querySelectorAll('button:not(:disabled)') || [])]
+                .filter(button => button.tabIndex >= 0 && button.getClientRects().length);
+            const focusCurrent = () => {
+                const buttons = focusableButtons();
+                (buttons.find(button => button.getAttribute('aria-current') === 'page') || buttons[0] || panel.value)
+                    ?.focus({ preventScroll: true });
+            };
+            const containFocus = event => {
+                if (props.open && panel.value && !panel.value.contains(event.target)) focusCurrent();
+            };
             const restoreFocus = () => {
-                if (props.open) return;
+                if ((props.open && !disposed) || !returnFocus) return;
                 const target = returnFocus?.isConnected && returnFocus.getClientRects().length
                     ? returnFocus
                     : [...document.querySelectorAll('.app-nav-trigger')].find(button => button.getClientRects().length);
                 target?.focus({ preventScroll: true });
                 returnFocus = null;
             };
+            watch(() => props.open, async open => {
+                document.removeEventListener('focusin', containFocus, true);
+                if (!open) return;
+                if (!panel.value?.contains(document.activeElement)) returnFocus = document.activeElement;
+                document.addEventListener('focusin', containFocus, true);
+                await nextTick();
+                if (!disposed && props.open && panel.value) focusCurrent();
+            }, { immediate: true });
             const trapFocus = event => {
-                if (event.key !== 'Tab') return;
-                const buttons = [...panel.value.querySelectorAll('button')];
+                if (event.key !== 'Tab' || !panel.value) return;
+                const buttons = focusableButtons();
                 const first = buttons[0], last = buttons[buttons.length - 1];
-                if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.value)) {
+                const active = document.activeElement;
+                if (!first) {
                     event.preventDefault();
-                    last?.focus();
-                } else if (!event.shiftKey && document.activeElement === last) {
+                    panel.value.focus({ preventScroll: true });
+                } else if (event.shiftKey && (active === first || active === panel.value || !panel.value.contains(active))) {
                     event.preventDefault();
-                    first?.focus();
+                    last.focus({ preventScroll: true });
+                } else if (!event.shiftKey && (active === last || active === panel.value || !panel.value.contains(active))) {
+                    event.preventDefault();
+                    first.focus({ preventScroll: true });
                 }
             };
-            return { panel, position, centered, sections, footerOrder, selectView, restoreFocus, trapFocus, isDark, toggleTheme };
+            onBeforeUnmount(() => {
+                disposed = true;
+                window.removeEventListener('rphub-theme-change', syncTheme);
+                document.removeEventListener('focusin', containFocus, true);
+                restoreFocus();
+            });
+            return { panel, sections, selectView, restoreFocus, trapFocus, isDark, toggleTheme };
         },
         template: `
+            <teleport to="body">
             <transition name="app-navigation" :duration="{ enter: 560, leave: 250 }" @after-leave="restoreFocus">
                 <div v-if="open" class="app-navigation-layer" @click.self="$emit('close')"
-                    :class="{ 'app-navigation-layer--centered': centered }"
                     @keydown.esc.stop.prevent="$emit('close')" @keydown="trapFocus">
                     <section ref="panel" id="app-navigation-panel" class="app-navigation-panel"
-                        :style="position" role="dialog" aria-modal="true" aria-label="应用导航" tabindex="-1">
+                        role="dialog" aria-modal="true" aria-label="应用导航" tabindex="-1">
                         <header class="app-navigation-header">
-                            <div class="app-logo app-navigation-brand">
-                                <span>RP <em>HUB</em></span>
+                            <div class="app-navigation-brand">
+                                <span class="app-navigation-kicker">RP HUB</span>
+                                <h2>目录</h2>
                             </div>
                             <button type="button" class="app-navigation-close" @click="$emit('close')" aria-label="关闭导航">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
@@ -376,14 +388,14 @@
                         </header>
                         <nav class="app-navigation-content custom-scrollbar" aria-label="页面">
                             <section v-for="section in sections" :key="section.label" class="app-navigation-section">
-                                <h3 :style="{ '--i': section.offset }">{{ section.label }}</h3>
+                                <h3>{{ section.label }}</h3>
                                 <div class="app-navigation-grid" :class="{ 'app-navigation-grid--online': section.label === '在线' }">
                                     <button v-for="(item, itemIndex) in section.items" :key="item.view" type="button"
                                         class="app-navigation-item" :class="{ 'is-current': item.view === currentView }"
-                                        :style="{ '--i': section.offset + itemIndex + 1 }"
                                         :aria-current="item.view === currentView ? 'page' : null"
                                         @click="selectView(item.view)">
-                                        <span class="app-navigation-icon">
+                                        <span class="app-navigation-number" aria-hidden="true">{{ String(section.offset + itemIndex + 1).padStart(2, '0') }}</span>
+                                        <span class="app-navigation-icon" aria-hidden="true">
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
                                                 <template v-if="item.square">
                                                     <rect x="3" y="3" width="7" height="7" rx="2" stroke-width="1.8"></rect>
@@ -395,14 +407,15 @@
                                                 <use v-else href="#icon-settings"></use>
                                             </svg>
                                         </span>
-                                        <span>{{ item.label }}</span>
+                                        <span class="app-navigation-label">{{ item.label }}</span>
                                         <i v-if="(item.status === 'memory' && memoryProcessing) || (item.status === 'ui' && uiTemplateRunning)"
                                             class="app-navigation-status" aria-label="处理中"></i>
+                                        <span class="app-navigation-arrow" aria-hidden="true">↗</span>
                                     </button>
                                 </div>
                             </section>
                         </nav>
-                        <footer class="app-navigation-user" :style="{ '--i': footerOrder }">
+                        <footer class="app-navigation-user">
                             <img v-if="user.avatar" :src="user.avatar" alt="">
                             <span v-else class="app-navigation-avatar">{{ (user.name || 'U').charAt(0).toUpperCase() }}</span>
                             <div><strong>{{ user.name }}</strong></div>
@@ -419,7 +432,8 @@
                         </footer>
                     </section>
                 </div>
-            </transition>`
+            </transition>
+            </teleport>`
     };
 
     window.RPHubLayoutComponents = Object.freeze({ AppNavigation });
@@ -682,6 +696,7 @@
                 }
             };
             const check = () => {
+                if (props.update.passive) return;
                 if (remoteUpdateId.value !== null || pendingRemoteUpdateId.value !== null) return;
                 const lastId = Number.parseInt(localStorage.getItem('roleplay_hub_update_id'), 10);
                 if (Number.isFinite(lastId) && lastId >= props.update.id) return;
@@ -839,42 +854,114 @@
             person: { type: String, default: 'second' }
         },
         emits: ['update:name', 'update:description', 'update:person', 'save'],
+        setup(props, { emit }) {
+            const dialog = ref(null);
+            const nameInput = ref(null);
+            let previousFocus = null;
+            let disposed = false;
+            const canSave = computed(() => {
+                const name = props.name.trim();
+                return name.length > 0 && name !== '请前往设置自定义你的名称';
+            });
+            const focusableElements = () => [...(dialog.value?.querySelectorAll(
+                'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, a[href], [tabindex]:not([tabindex="-1"])'
+            ) || [])].filter(element => element.tabIndex >= 0 && element.getClientRects().length);
+            const focusName = () => (nameInput.value || dialog.value)?.focus({ preventScroll: true });
+            const containFocus = event => {
+                if (props.show && dialog.value && !dialog.value.contains(event.target)) focusName();
+            };
+            const restoreFocus = () => {
+                if (previousFocus?.isConnected && previousFocus.getClientRects().length) {
+                    previousFocus.focus({ preventScroll: true });
+                }
+                previousFocus = null;
+            };
+            watch(() => props.show, async show => {
+                document.removeEventListener('focusin', containFocus, true);
+                if (show) {
+                    if (!dialog.value?.contains(document.activeElement)) previousFocus = document.activeElement;
+                    document.addEventListener('focusin', containFocus, true);
+                    await nextTick();
+                    if (!disposed && props.show) focusName();
+                } else {
+                    await nextTick();
+                    if (!disposed && !props.show) restoreFocus();
+                }
+            }, { immediate: true });
+            const onKeydown = event => {
+                if (event.key === 'Escape') {
+                    event.stopPropagation();
+                    event.preventDefault();
+                    return;
+                }
+                if (event.key !== 'Tab' || !dialog.value) return;
+                const elements = focusableElements();
+                const first = elements[0], last = elements[elements.length - 1];
+                const active = document.activeElement;
+                if (!first) {
+                    event.preventDefault();
+                    dialog.value.focus({ preventScroll: true });
+                } else if (event.shiftKey && (active === first || active === dialog.value || !dialog.value.contains(active))) {
+                    event.preventDefault();
+                    last.focus({ preventScroll: true });
+                } else if (!event.shiftKey && (active === last || active === dialog.value || !dialog.value.contains(active))) {
+                    event.preventDefault();
+                    first.focus({ preventScroll: true });
+                }
+            };
+            const save = () => {
+                if (!canSave.value) {
+                    focusName();
+                    return;
+                }
+                emit('save');
+            };
+            onBeforeUnmount(() => {
+                disposed = true;
+                document.removeEventListener('focusin', containFocus, true);
+                restoreFocus();
+            });
+            return { dialog, nameInput, canSave, onKeydown, save };
+        },
         template: `
-            <modal-shell :show="show" overlay-class="sea-welcome z-[70] p-4"
-                panel-class="sea-ticket bg-white rounded-xl border border-gray-200 w-full max-w-md max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden shadow-2xl transform transition-all scale-100">
-                    <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-6 custom-scrollbar">
-                        <header class="sea-ticket-art"><span>RP HUB　 /　 夜航书房</span></header>
-                        <h3 class="sea-ticket-title">如何称呼你？</h3>
-                        <p class="sea-ticket-sub">选好叙事视角，故事就从这里开始。</p>
-                        <div class="space-y-4">
-                            <div>
-                                <label for="voyage-name" class="block text-sm font-medium text-gray-700 mb-1">您的称呼 <span class="text-red-500">*</span></label>
-                                <input :value="name" @input="$emit('update:name', $event.target.value)" type="text"
-                                    class="w-full bg-gray-50/60 border border-gray-300 rounded-lg px-4 py-2 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none transition-all"
-                                    id="voyage-name" placeholder="角色对您的称呼">
+            <teleport to="body">
+                <section v-if="show" ref="dialog" class="onboarding-stage" role="dialog" aria-modal="true"
+                    aria-labelledby="onboarding-title" aria-describedby="onboarding-intro" tabindex="-1" @keydown="onKeydown">
+                    <div class="onboarding-art" aria-hidden="true">
+                        <img src="assets/art/story-gate.svg" alt="" decoding="async">
+                    </div>
+                    <div class="onboarding-content">
+                        <p class="onboarding-brand">RP HUB <span>初次见面</span></p>
+                        <h1 id="onboarding-title" class="onboarding-title">先写下，<br>你的名字。</h1>
+                        <p id="onboarding-intro" class="onboarding-intro">一个称呼，开启属于你的故事。</p>
+                        <form class="onboarding-form" @submit.prevent="save">
+                            <div class="onboarding-field">
+                                <label for="voyage-name">你的名字</label>
+                                <input ref="nameInput" id="voyage-name" :value="name" @input="$emit('update:name', $event.target.value)"
+                                    class="onboarding-name" type="text" autocomplete="nickname" placeholder="角色对您的称呼" required>
                             </div>
-                            <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-2">旁白叙事视角</label>
-                                <div class="segmented-switch">
-                                    <div class="segmented-switch__indicator" :class="{ 'is-right': person === 'third' }"></div>
-                                    <button @click="$emit('update:person', 'second')" class="segmented-switch__option" :class="{ 'is-active': person === 'second' }">第二人称 (你)</button>
-                                    <button @click="$emit('update:person', 'third')" class="segmented-switch__option" :class="{ 'is-active': person === 'third' }">第三人称 ({{ name || '您的称呼' }})</button>
+                            <fieldset class="onboarding-perspective">
+                                <legend>旁白叙事视角</legend>
+                                <div class="onboarding-person">
+                                    <button type="button" @click="$emit('update:person', 'second')" :aria-pressed="person === 'second'"
+                                        :class="{ 'is-active': person === 'second' }">第二人称 (你)</button>
+                                    <button type="button" @click="$emit('update:person', 'third')" :aria-pressed="person === 'third'"
+                                        :class="{ 'is-active': person === 'third' }">第三人称 ({{ name || '您的称呼' }})</button>
                                 </div>
-                                <p class="mt-1.5 text-[11px] text-gray-400 px-1"></p>
-                            </div>
-                            <div>
-                                <label class="block text-sm font-medium text-gray-700 mb-1">详细设定 (可选)</label>
-                                <textarea :value="description" @input="$emit('update:description', $event.target.value)" rows="3"
-                                    class="w-full bg-gray-50/60 border border-gray-300 rounded-lg px-4 py-2 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none transition-all resize-y"
-                                    placeholder="例如：您的外貌、性格、人设等..."></textarea>
-                            </div>
-                        </div>
+                            </fieldset>
+                            <details class="onboarding-details">
+                                <summary>详细设定 <span>可选</span></summary>
+                                <div class="onboarding-details-content">
+                                    <label for="profile-description">关于你的角色</label>
+                                    <textarea id="profile-description" :value="description" @input="$emit('update:description', $event.target.value)"
+                                        rows="3" placeholder="例如：你的外貌、性格、人设等…"></textarea>
+                                </div>
+                            </details>
+                            <button class="onboarding-submit" :disabled="!canSave" type="submit">保存并开始</button>
+                        </form>
                     </div>
-                    <div class="bg-gray-50 px-4 py-3 sm:px-6 flex flex-row-reverse shrink-0 rounded-b-xl">
-                        <button @click="$emit('save')" :disabled="!name || name === '请前往设置自定义你的名称'" type="button"
-                            class="w-full inline-flex justify-center rounded-lg border border-transparent shadow-sm px-4 py-2 bg-primary-600 text-base font-medium text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:ml-3 sm:w-auto sm:text-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed">保存并开始</button>
-                    </div>
-            </modal-shell>`
+                </section>
+            </teleport>`
     };
 
     const ModelSelectorModal = {
@@ -1361,8 +1448,9 @@
                     <div class="flex-1 overflow-y-auto p-3 md:p-8 custom-scrollbar flex flex-col bg-gray-50/30">
                         <div v-if="tab === 'basic'" class="animate-fade-in flex-1 flex flex-col gap-4 md:gap-6 items-center justify-center min-h-0">
                             <div class="flex flex-col items-center flex-shrink min-h-0">
-                                <div class="w-auto h-[40vh] md:h-[45vh] aspect-[2/3] bg-gray-100 rounded-2xl border border-gray-200 overflow-hidden relative group shadow-xl ring-4 ring-white">
-                                    <img :src="character.avatar" class="w-full h-full object-cover">
+                                <div class="w-auto h-[40vh] md:h-[45vh] aspect-[2/3] bg-gray-100 rounded-md border border-gray-200 overflow-hidden relative group">
+                                    <div v-if="!character.avatar" class="chapter-card-placeholder" aria-hidden="true">{{ (character.name || '角').slice(0, 1) }}</div>
+                                    <img v-else :src="character.avatar" :alt="character.name || '角色头像'" class="w-full h-full object-cover">
                                     <label class="absolute inset-0 bg-black/50 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer backdrop-blur-[2px]">
                                         <svg class="w-8 h-8 text-white mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
                                         <span class="text-white font-bold text-sm">更换图片</span>
@@ -2809,8 +2897,8 @@
                     </div>
                 </div>
                 <template v-if="mobile">
-                    <div v-if="deck" class="character-deck__placeholder" aria-hidden="true">{{ (char.name || '角').slice(0, 1) }}</div>
-                    <img v-if="!deck || char.avatar" :src="char.avatar" :alt="char.name" draggable="false"
+                    <div v-if="deck || !char.avatar" class="character-deck__placeholder chapter-card-placeholder" aria-hidden="true">{{ (char.name || '角').slice(0, 1) }}</div>
+                    <img v-if="char.avatar" :src="char.avatar" :alt="char.name" draggable="false"
                         class="absolute inset-0 w-full h-full object-cover" :loading="deck ? 'eager' : 'lazy'" decoding="async">
                     <div class="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent"></div>
 
@@ -2870,7 +2958,8 @@
 
                 <template v-else>
                     <div class="aspect-w-2 aspect-h-3 relative h-[500px] overflow-hidden">
-                        <img :src="char.avatar" class="character-card-cover w-full h-full object-cover" loading="lazy" decoding="async">
+                        <div v-if="!char.avatar" class="chapter-card-placeholder" aria-hidden="true">{{ (char.name || '角').slice(0, 1) }}</div>
+                        <img v-else :src="char.avatar" :alt="char.name" class="character-card-cover w-full h-full object-cover" loading="lazy" decoding="async">
                         <div class="absolute inset-0 bg-gradient-to-t from-gray-900 via-gray-900/20 to-transparent opacity-60 group-hover:opacity-80 transition-opacity"></div>
 
                         <div v-if="active && !batchMode" class="absolute top-4 left-4 z-10">

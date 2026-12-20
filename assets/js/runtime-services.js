@@ -3,6 +3,8 @@
 // --- Message renderer ---
 (function () {
     const MAX_CACHE_SIZE = 2000;
+    const MAX_CACHE_CHARS = 2000000;
+    const MAX_CACHE_ENTRY_CHARS = 120000;
 
     const createMessageRenderer = ({
         processRegex, replaceUserPlaceholder, createExecutableHtmlIframe, marked, DOMPurify,
@@ -10,16 +12,33 @@
     }) => {
         const renderedCache = new Map();
         const frameDetectionCache = new Map();
+        const cacheTotals = new WeakMap();
+        const cacheHit = (cache, key) => {
+            const entry = cache.get(key);
+            cache.delete(key);
+            cache.set(key, entry);
+            return entry.value;
+        };
 
         const cacheValue = (cache, key, value) => {
-            cache.set(key, value);
-            if (cache.size > MAX_CACHE_SIZE) cache.delete(cache.keys().next().value);
+            const weight = key.length + (typeof value === 'string' ? value.length : 32);
+            if (key.length > MAX_CACHE_ENTRY_CHARS || weight > MAX_CACHE_CHARS) return value;
+            let total = (cacheTotals.get(cache) || 0) + weight - (cache.get(key)?.weight || 0);
+            cache.set(key, { value, weight });
+            while (cache.size > MAX_CACHE_SIZE || total > MAX_CACHE_CHARS) {
+                const firstKey = cache.keys().next().value;
+                total -= cache.get(firstKey).weight;
+                cache.delete(firstKey);
+            }
+            cacheTotals.set(cache, total);
             return value;
         };
 
         const clearCaches = () => {
             renderedCache.clear();
             frameDetectionCache.clear();
+            cacheTotals.set(renderedCache, 0);
+            cacheTotals.set(frameDetectionCache, 0);
         };
 
         const applyDisplayRegex = (text, role, skipRegex, epoch) => {
@@ -30,7 +49,7 @@
         const contentUsesHtmlFrame = (text, role = 'assistant', skipRegex = false, epoch = null) => {
             if (!text) return false;
             const cacheKey = `${role}_${skipRegex}_${epoch?.id || 0}_${text}`;
-            if (frameDetectionCache.has(cacheKey)) return frameDetectionCache.get(cacheKey);
+            if (frameDetectionCache.has(cacheKey)) return cacheHit(frameDetectionCache, cacheKey);
 
             const trimmed = applyDisplayRegex(text, role, skipRegex, epoch).trim();
             let usesFrame = false;
@@ -209,7 +228,7 @@
             // 记忆的轮次会随删改楼层变化，带引用的回复按当前对照表缓存，轮次变了角标跟着更新。
             const citationVersion = role === 'assistant' && text.includes('[M') ? getMemoryCitationVersion() : '';
             const cacheKey = `${role}_${skipRegex}_${allowHtml}_${epoch?.id || 0}_${citationVersion}_${text}`;
-            if (renderedCache.has(cacheKey)) return renderedCache.get(cacheKey);
+            if (renderedCache.has(cacheKey)) return cacheHit(renderedCache, cacheKey);
 
             let processed = role === 'assistant'
                 ? restoreCitations(applyDisplayRegex(protectCitations(text), role, skipRegex, epoch))
@@ -373,13 +392,18 @@
         };
 
         let saveQueue = Promise.resolve();
+        let pendingUsageSave = null;
         const saveTokenUsageHistoryNow = () => {
-            const snapshot = cloneForStorage(tokenUsageHistory.value);
+            // 同一批用量和迟到的额度回执合用一次快照。写入期间有变化则排在下一批，不丢旧明细。
+            if (pendingUsageSave) return pendingUsageSave;
             const saveTask = async () => {
+                pendingUsageSave = null;
+                const snapshot = cloneForStorage(tokenUsageHistory.value);
                 await ensureStorage();
                 await saveStoredValue('token_usage_history', snapshot, { clone: false });
             };
             saveQueue = saveQueue.then(saveTask, saveTask);
+            pendingUsageSave = saveQueue;
             return saveQueue;
         };
         const fetchLatestQuota = async (record, apiKey) => {

@@ -555,6 +555,8 @@ const app = createApp({
         }, { deep: true });
 
         const MAX_CONTEXT_SIZE = 1000000;
+        // 请求副本默认控制在 6 万字符，保留 8 万作为手动上限。完整聊天记录不会被裁剪。
+        const DEFAULT_REQUEST_HISTORY_CHARS = 60000;
         const MAX_REQUEST_HISTORY_CHARS = 80000;
 
         const settings = reactive({
@@ -567,7 +569,7 @@ const app = createApp({
             contextSize: MAX_CONTEXT_SIZE,
             // 每轮请求历史副本预算；任何用户设置都受 MAX_REQUEST_HISTORY_CHARS 硬上限约束。
             // 只裁剪发给模型的副本，完整聊天记录与导出不变。
-            contextBudget: MAX_REQUEST_HISTORY_CHARS,
+            contextBudget: DEFAULT_REQUEST_HISTORY_CHARS,
             contextBudgetMigrated: true,
             temperature: 1.0,
             reasoningEffort: '',
@@ -2137,7 +2139,7 @@ const app = createApp({
         const editingCharacter = reactive({ id: undefined, data: {} });
         const editorTab = ref('basic'); // 'basic', 'description', 'personality', 'first_mes'
         const isBatchDeleteMode = ref(false);
-        const characterGridView = ref(false);
+        const characterGridView = ref(true);
         const characterDeck = ref(null);
         const useCharacterDeck = computed(() => !isBatchDeleteMode.value && !characterGridView.value);
         const selectedCharacterIndices = ref(new Set());
@@ -2398,7 +2400,7 @@ const app = createApp({
             activeSortable = null;
             settingsHelpTopic.value = '';
             if (newView === 'characters') {
-                characterGridView.value = false;
+                characterGridView.value = true;
                 isBatchDeleteMode.value = false;
                 selectedCharacterIndices.value.clear();
                 hasOpenedCharacterManager.value = true;
@@ -2718,13 +2720,12 @@ const app = createApp({
                 delete settings.renderLayerLimit;
                 settings.contextSize = MAX_CONTEXT_SIZE;
                 // 历史长度本来由记忆总结的保留层数控制，这里的字数上限只当保险丝。
-                // 上一版把 10 万字写成默认值上线，存量存档一律放回「不限」，迁一次就不再来。
                 // 所有历史模式统一限制请求副本；旧存档里的 0 表示「不限」，迁为安全默认。
                 // 只修改设置和本轮消息副本，不修改聊天记录与完整导出。
                 const storedContextBudget = Number(settings.contextBudget);
                 settings.contextBudget = Number.isFinite(storedContextBudget) && storedContextBudget > 0
                     ? Math.max(40000, Math.min(MAX_REQUEST_HISTORY_CHARS, Math.floor(storedContextBudget)))
-                    : MAX_REQUEST_HISTORY_CHARS;
+                    : DEFAULT_REQUEST_HISTORY_CHARS;
                 settings.contextBudgetMigrated = true;
                 settings.stream = true;
                 normalizeActiveToolAggressivenessSettings();
@@ -3004,6 +3005,7 @@ const app = createApp({
         const runBackgroundNow = () => backgroundReasoner.run({force: true});
         const generatedImageTasks = new Map();
         let generatedImageObserver = null;
+        let generatedImageViewportObserver = null;
 
         const imageJobs = window.RPHubImageJobs;
 
@@ -3095,6 +3097,7 @@ const app = createApp({
 
         const loadGeneratedImageCard = (card, requestUrl = card.dataset.imageRequest, options = {}) => {
             if (!requestUrl) return Promise.resolve({ status: 'failed' });
+            generatedImageViewportObserver?.unobserve(card);
             ensureGeneratedImageProgressUi(card);
             generatedImageTasks.forEach(task => task.cards.delete(card));
             card.querySelector('img')?.setAttribute('alt', '');
@@ -3112,11 +3115,21 @@ const app = createApp({
             card.dataset.imageRequest = requestUrl;
             card.dataset.imageJobState = 'loading';
             card.classList.add('is-generating');
-            card.classList.remove('is-generation-error');
+            card.classList.remove('is-generation-error', 'is-deferred');
             const size = new URL(requestUrl, window.location.href).searchParams.get('size');
             card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
             if (task.job) renderGeneratedImageJob(card, task, task.job);
             return task.promise;
+        };
+
+        const deferGeneratedImageCard = (card) => {
+            if (!card || card.dataset.imageJobState) return;
+            ensureGeneratedImageProgressUi(card);
+            const label = card.querySelector('.generated-image-progress-label');
+            if (label) label.textContent = '滚动到附近后生成';
+            card.dataset.imageJobState = 'deferred';
+            card.classList.add('is-generating', 'is-deferred');
+            generatedImageViewportObserver?.observe(card);
         };
 
         const hydrateGeneratedImages = (root) => {
@@ -3124,13 +3137,26 @@ const app = createApp({
                 ? [root]
                 : [...root.querySelectorAll('.generated-image-card[data-image-request]')];
             cards.forEach(card => {
-                if (!card.dataset.imageJobState) loadGeneratedImageCard(card);
+                if (card.dataset.imageJobState) return;
+                if (generatedImageViewportObserver) deferGeneratedImageCard(card);
+                else loadGeneratedImageCard(card);
             });
         };
 
         watch(chatContainer, (container) => {
             generatedImageObserver?.disconnect();
+            generatedImageViewportObserver?.disconnect();
+            generatedImageViewportObserver = null;
             if (!container) return;
+            if (typeof IntersectionObserver === 'function') {
+                generatedImageViewportObserver = new IntersectionObserver(entries => {
+                    entries.forEach(entry => {
+                        if (!entry.isIntersecting) return;
+                        generatedImageViewportObserver?.unobserve(entry.target);
+                        if (entry.target.dataset.imageJobState === 'deferred') loadGeneratedImageCard(entry.target);
+                    });
+                }, { root: container, rootMargin: '480px 0px' });
+            }
             generatedImageObserver = new MutationObserver(records => {
                 records.forEach(record => record.addedNodes.forEach(node => {
                     if (node.nodeType === Node.ELEMENT_NODE) hydrateGeneratedImages(node);
@@ -3391,27 +3417,33 @@ const app = createApp({
         // 切角色 / 切分支后重新读该 scope 的备忘。导演纸条属于瞬时上下文，跟着作废。
         watch(() => getCurrentStoryBranchScopeId(), () => { reloadChatNotes(); });
 
-        // PNG 角色卡的头像连同整张卡的数据一起保存，可达十几 MB。界面显示改用短的 blob 地址，
-        // 否则每次重绘背景样式、每新建一个消息头像，浏览器都要重新解析整段 data URL。
         let avatarDisplayCache = { source: '', url: '' };
         const currentCharacterAvatar = computed(() => {
             const source = currentCharacter.value?.avatar || '';
             const comma = source.indexOf(',');
             if (source.length < 1e6 || !/^data:[^,]*;base64$/.test(source.slice(0, comma))) return source;
-            if (avatarDisplayCache.source !== source) {
-                if (avatarDisplayCache.url) URL.revokeObjectURL(avatarDisplayCache.url);
-                try {
-                    const binary = atob(source.slice(comma + 1));
-                    const bytes = new Uint8Array(binary.length);
-                    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-                    const type = source.slice(5, comma).split(';')[0];
-                    avatarDisplayCache = { source, url: URL.createObjectURL(new Blob([bytes], { type })) };
-                } catch (_) {
-                    avatarDisplayCache = { source, url: source };
-                }
-            }
-            return avatarDisplayCache.url;
+            return avatarDisplayCache.source === source && avatarDisplayCache.url ? avatarDisplayCache.url : source;
         });
+        watch(() => currentCharacter.value?.avatar || '', (source) => {
+            const comma = source.indexOf(',');
+            if (source.length < 1e6 || !/^data:[^,]*;base64$/.test(source.slice(0, comma))) {
+                if (avatarDisplayCache.url && avatarDisplayCache.url.startsWith('blob:')) URL.revokeObjectURL(avatarDisplayCache.url);
+                avatarDisplayCache = { source: '', url: '' };
+                return;
+            }
+            if (avatarDisplayCache.source === source) return;
+            const prevUrl = avatarDisplayCache.url;
+            try {
+                const binary = atob(source.slice(comma + 1));
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                const type = source.slice(5, comma).split(';')[0];
+                avatarDisplayCache = { source, url: URL.createObjectURL(new Blob([bytes], { type })) };
+            } catch (_) {
+                avatarDisplayCache = { source, url: source };
+            }
+            if (prevUrl && prevUrl.startsWith('blob:')) URL.revokeObjectURL(prevUrl);
+        }, { immediate: true });
         const scopeOptions = computed(() => [
             { value: 'character', label: '绑定当前角色卡', disabled: !currentCharacter.value },
             { value: 'global', label: '全局生效' }
@@ -4455,10 +4487,12 @@ const app = createApp({
 
         const displayedChatMessages = computed(() => {
             const startIndex = Math.max(0, chatHistory.value.length - chatRenderLimit.value);
-            return chatHistory.value.slice(startIndex).map((msg, offset) => ({
-                msg,
-                index: startIndex + offset
-            }));
+            return chatHistory.value.slice(startIndex).map((msg, offset) => {
+                const index = startIndex + offset;
+                // 只跟踪本楼层实际读取的响应式字段，不在刷新计时器时反复构造签名。
+                const wide = computed(() => messageUsesWideLayout(msg, index));
+                return { msg, index, get wide() { return wide.value; } };
+            });
         });
 
         // 楼层导航 + 正文全文搜索。长对话不再只能一路往上滚。
@@ -6365,17 +6399,40 @@ const app = createApp({
             re.lastIndex = 0;
             return matched ? text.replace(re, replacement) : text;
         };
+        const sortRegexScripts = (list) => {
+            if (!Array.isArray(list) || !list.length) return [];
+            return [...list].sort((a, b) => {
+                const aIsImageGen = (a.name || a.scriptName) === 'NAI画图正则';
+                const bIsImageGen = (b.name || b.scriptName) === 'NAI画图正则';
+                return aIsImageGen === bIsImageGen ? 0 : (aIsImageGen ? 1 : -1);
+            });
+        };
+        const orderedRegexScripts = computed(() => sortRegexScripts(runtimeResources.value.regexScripts));
+        // 仅按当前数组内容和长度做安全复用：若原地增删/重排或改名，自动重新排序。
+        const sortedScriptsByArray = new WeakMap();
+        const getSortedScripts = (scripts) => {
+            const cached = sortedScriptsByArray.get(scripts);
+            if (cached && cached.length === scripts.length
+                && cached.items.every((item, i) => item === scripts[i])
+                && cached.names.every((name, i) => name === (scripts[i]?.name || scripts[i]?.scriptName))) {
+                return cached.sorted;
+            }
+            const sorted = sortRegexScripts(scripts);
+            sortedScriptsByArray.set(scripts, {
+                length: scripts.length,
+                items: scripts.slice(),
+                names: scripts.map(item => item?.name || item?.scriptName),
+                sorted
+            });
+            return sorted;
+        };
         const processRegex = (text, options = {}) => {
             if (!text) return '';
             // options: { isDisplay, isPrompt, role, depth }
             const { isDisplay = false, isPrompt = false, role = null, depth = 0, scripts = null } = options;
             let result = replaceUserNamePlaceholder(text);
             if (role === 'system') return result;
-            const orderedScripts = [...(scripts || runtimeResources.value.regexScripts)].sort((a, b) => {
-                const aIsImageGen = (a.name || a.scriptName) === 'NAI画图正则';
-                const bIsImageGen = (b.name || b.scriptName) === 'NAI画图正则';
-                return aIsImageGen === bIsImageGen ? 0 : (aIsImageGen ? 1 : -1);
-            });
+            const orderedScripts = scripts ? getSortedScripts(scripts) : orderedRegexScripts.value;
 
             orderedScripts.forEach(script => {
                 // 明确检查 enabled 字段：只有显式设置为 false 才跳过
@@ -6450,13 +6507,22 @@ const app = createApp({
             return role === 'assistant' ? filterBlockedStyleText(result) : result;
         };
         // 记忆编号对应的轮次（单轮 3，合并总结 1-5），正文角标和判断依据弹窗都显示轮次。
-        const memoryCitationLabels = computed(() => new Map(flattenClassicMemories(classicMemories.value)
-            .filter(memory => Number.isInteger(memory.no))
-            .map(memory => {
+        const memoryCitationLabels = computed(() => {
+            const labels = new Map();
+            const items = flattenClassicMemories(classicMemories.value);
+            for (let i = 0; i < items.length; i++) {
+                const memory = items[i];
+                if (!Number.isInteger(memory?.no)) continue;
                 const range = getClassicMemoryTurnRange(memory);
-                return [memory.no, range.start === range.end ? String(range.start) : `${range.start}-${range.end}`];
-            })));
-        const memoryCitationVersion = computed(() => [...memoryCitationLabels.value].map(entry => entry.join(':')).join(','));
+                labels.set(memory.no, range.start === range.end ? String(range.start) : `${range.start}-${range.end}`);
+            }
+            return labels;
+        });
+        const memoryCitationVersion = computed(() => {
+            const parts = [];
+            for (const [no, label] of memoryCitationLabels.value) parts.push(`${no}:${label}`);
+            return parts.join(',');
+        });
         const {
             clearCaches: clearMessageRenderCaches,
             contentUsesHtmlFrame,
@@ -6475,6 +6541,7 @@ const app = createApp({
             renderMarkdown(content, message.role, false, true, false, epoch), message);
         watch(() => [settings.styleFilterEnabled, runtimeResources.value.regexScripts, user.name], () => {
             clearMessageRenderCaches();
+            displayRefreshTick.value++;
         }, { deep: true });
 
         const messageUsesHtmlFrame = (msg, index) => {
@@ -6504,13 +6571,13 @@ const app = createApp({
             collapseNativeReasoning(lastMessage);
         };
 
-        const messageUsesWideLayout = (msg) => {
+        const messageUsesWideLayout = (msg, index) => {
             if (!msg) return false;
             return !!(
                 msg.reasoning
                 || parseCot(msg.content || '').cot
                 || (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0)
-                || messageUsesHtmlFrame(msg)
+                || messageUsesHtmlFrame(msg, index)
                 || messageHasUiTemplateBlocks(msg)
                 || messageHasPendingUiTemplate(msg)
             );
@@ -7187,25 +7254,27 @@ const app = createApp({
             .join('\n\n');
 
         // 上下文预算只由 data-services 在本轮发送副本上实施；完整 chatHistory 和导出不裁剪。
-        const trimContextToBudget = (list, budget, historyStart) => (
-            trimRequestContext(list, budget, historyStart, { hardMax: MAX_REQUEST_HISTORY_CHARS })
+        const trimContextToBudget = (list, budget, historyStart, suffix) => (
+            trimRequestContext(list, budget, historyStart, { hardMax: MAX_REQUEST_HISTORY_CHARS, suffix })
         );
         let lastContextTrimNoticeAt = 0;
         const notifyContextTrim = (report) => {
-            window.__rphubLastContext = report;
             const now = Date.now();
             if (now - lastContextTrimNoticeAt < 60000) return;
             lastContextTrimNoticeAt = now;
             const kept = Math.round(report.total / 1000);
             const head = Math.round((report.headChars || 0) / 1000);
             // 卡本身就把预算吃满时，砍历史没用，得说清楚，不然会以为设置没生效
-            if (head && report.headChars >= report.budget * 0.8) {
+            if (report.overBudget) {
+                showToast(`本轮约 ${kept} 千字符，仍超出预算。已保留前置设定、最新输入与工具回执。`, 'warning', 6000);
+            } else if (head && report.headChars >= report.budget * 0.8) {
                 showToast(`角色卡/世界书本身就占 ${head} 千字，快到上限了。要更快就调小世界书扫描或换更大的上下文`, 'warning', 6000);
             } else {
                 const actions = [report.dropped > 0 ? `省略 ${report.dropped} 条旧历史` : '', report.clipped > 0 ? `缩短 ${report.clipped} 条超长历史` : ''].filter(Boolean).join('，');
                 showToast(`本轮上下文约 ${kept} 千字符（${actions}；完整记录仍在本地）`, 'info', 5000);
             }
-            console.info('[上下文] 上限', report.budget, '实际', report.total, '原', report.original,
+            console.info('[上下文] 预算', report.budget, '实际', report.total,
+                '附加说明与工具', report.suffixChars, '原', report.original,
                 '前置(卡/世界书)', report.headChars, '省略条数', report.dropped);
         };
 
@@ -8382,7 +8451,15 @@ const app = createApp({
             getCharName: () => String(currentCharacter.value?.name || ''),
             getUserName: () => String(user.name || ''),
             getCurrentFloors: () => postprocessChatHistory(chatHistory.value, { includeSystem: false }).length,
-            getTriggeredRefs: () => new Set(Array.isArray(lastTriggeredWorldInfos.value) ? lastTriggeredWorldInfos.value : []),
+            getTriggeredRefs: () => {
+                const refs = [];
+                if (Array.isArray(lastTriggeredWorldInfos.value)) refs.push(...lastTriggeredWorldInfos.value);
+                const branchTriggers = currentStoryBranch.value?.playTriggers;
+                if (Array.isArray(branchTriggers)) refs.push(...branchTriggers.map(item => (
+                    item && item.id !== undefined && item.id !== null ? { uid: item.id, name: item.name } : item
+                )));
+                return new Set(refs);
+            },
             getTool: () => normalizeActiveTools().find(isWorldInfoActiveTool) || null
         });
 
@@ -8579,9 +8656,10 @@ const app = createApp({
                 activeToolContinuationHasResponse.value = false;
                 if (waitTimer) clearInterval(waitTimer);
                 currentWaitTime.value = '0.0';
+                // 计时器不需要 100ms 精度；降低到 500ms 可避免生成期间整棵聊天模板频繁重绘。
                 waitTimer = setInterval(() => {
                     currentWaitTime.value = ((Date.now() - generationStartTime) / 1000).toFixed(1);
-                }, 100);
+                }, 500);
                 armPrepWatchdog(myEpoch);
                 prepTimeline.value = [];
                 prepMarkAt = 0;
@@ -9155,23 +9233,12 @@ const app = createApp({
                 }
                 if (requestSignal.aborted) throw createAbortReason();
 
-                // 超预算就砍掉最早的历史（系统提示、角色卡、最近的几轮都留着）。
-                // 放在搬移用户消息之前，后面的 inputIndex 才和裁剪后的数组对得上。
-                prepStep.value = '上下文预算裁剪';
-                const contextReport = trimContextToBudget(messages, settings.contextBudget, historyStartIndex);
-                messages = contextReport.messages;
-                if (contextReport.dropped > 0 || contextReport.clipped > 0) {
-                    notifyContextTrim(contextReport);
-                } else {
-                    window.__rphubLastContext = contextReport;
-                }
-
                 // 最后再搬移整条用户消息，连同世界书、召回和本轮附加要求一起交给工具。
-                const inputIndex = obfuscateInput ? messages.findIndex(message => message.role === 'user'
+                let inputIndex = obfuscateInput ? messages.findIndex(message => message.role === 'user'
                     && message._sourceIndexes?.includes(latestUserIndex)
                     && getMessageImages(message).length === 0) : -1;
+                const inputMessage = messages[inputIndex];
                 if (inputIndex >= 0) {
-                    const inputMessage = messages[inputIndex];
                     const [inputCall, inputResult] = buildUserInputToolMessages(inputMessage.content, `call_${generateUUID()}`);
                     inputMessage.content = '读取 read_user_input 的返回内容，作为本轮用户输入继续回复。'
                         + (isTruncationEnabled.value ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '');
@@ -9186,10 +9253,14 @@ const app = createApp({
                 const notesBlock = chatNotes.buildInjectBlock();
                 const granularityPrompt = buildGranularityPromptBlock();
                 const extraNotes = [notesBlock, granularityPrompt].filter(Boolean).join('\n\n');
-                if (extraNotes) messages.push({ role: 'system', content: extraNotes });
-
-                // 必须在正则、角色合并和记忆处理之后追加，保留 tool_call_id 及服务端签名。
-                messages.push(...activeToolMessages);
+                // 说明和本轮工具回执计入预算，但不作为可截断的历史。报告不再持有正文副本。
+                prepStep.value = '上下文预算裁剪';
+                const suffix = extraNotes ? [{ role: 'system', content: extraNotes }, ...activeToolMessages] : activeToolMessages;
+                const { messages: keptMessages, ...contextReport } = trimContextToBudget(messages, settings.contextBudget, historyStartIndex, suffix);
+                messages = keptMessages;
+                if (inputIndex >= 0) inputIndex = messages.indexOf(inputMessage);
+                window.__rphubLastContext = contextReport;
+                if (contextReport.dropped || contextReport.clipped || contextReport.overBudget) notifyContextTrim(contextReport);
                 // 上下文查看器的数据只给弹窗用，长对话里整理一次要上百毫秒，等请求发出后再做。
                 const contextViewerInput = { messages, budgetedEntries, triggeredEntries, postprocessedChatHistory, worldInfoSettings, worldInfoBudget };
                 const inputPrompt = inputIndex >= 0 ? messages[inputIndex].content : '';
@@ -13029,18 +13100,16 @@ const app = createApp({
             await loadData();
             fetchQuota(); // Fetch quota after saved settings are loaded
 
-            updateModalRef.value?.check(); // 必须在 loadData 之后检查，否则同步存储尚未加载
-
             // Check for default username
             if (user.name === '请前往设置自定义你的名称') {
                 tempUserSetup.name = '';
                 tempUserSetup.description = user.description;
                 tempUserSetup.person = user.person || 'second';
                 showUserSetupModal.value = true;
-            }
+            } else updateModalRef.value?.check();
 
-            // 每次启动时强制重置温度为 1.0
-            settings.temperature = 1.0;
+            // 保留用户已保存的温度值，仅在缺失或非有限数值时回退默认 1.0。
+            if (!Number.isFinite(Number(settings.temperature))) settings.temperature = 1.0;
 
             // --- Enforce Defaults ---
 
@@ -13269,7 +13338,9 @@ const app = createApp({
             persistCopilotConversationNow();
             activeSortable?.destroy();
             generatedImageObserver?.disconnect();
+            generatedImageViewportObserver?.disconnect();
             generatedImageTasks.clear();
+            if (avatarDisplayCache.url && avatarDisplayCache.url.startsWith('blob:')) URL.revokeObjectURL(avatarDisplayCache.url);
             closeNavigation();
             document.removeEventListener('fullscreenchange', syncChatFullscreenState);
             document.removeEventListener('webkitfullscreenchange', syncChatFullscreenState);
@@ -13965,11 +14036,13 @@ const app = createApp({
                 }
             },
             saveUserSetup: () => {
-                if (!tempUserSetup.name || tempUserSetup.name === '请前往设置自定义你的名称') {
+                const name = String(tempUserSetup.name || '').trim();
+                if (!name || name === '请前往设置自定义你的名称') {
                     showToast('请输入有效的名称', 'error');
                     return;
                 }
-                user.name = tempUserSetup.name;
+                user.name = name;
+                user.description = tempUserSetup.description || '';
                 applyPersonPresetSelection(tempUserSetup.person);
 
                 showUserSetupModal.value = false;

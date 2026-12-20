@@ -9,17 +9,14 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-19.2">
+    <meta name="rphub-build" content="2026-12-20.2">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
     <title>RP Hub</title>
     <!-- 内联图标，省掉每次加载的 /favicon.ico 404 -->
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='23' font-size='15' font-family='system-ui,sans-serif' font-weight='700' fill='white' text-anchor='middle'%3ERP%3C/text%3E%3C/svg%3E">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <!-- Fonts load without blocking first paint; text swaps in once they arrive. -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=JetBrains+Mono:wght@400..600&family=Lora:ital,wght@0,400..700;1,400..700&family=Noto+Serif+SC:wght@600..700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <!-- 字体使用系统栈，避免手机首屏等待第三方字体 DNS、TLS 和字体文件。 -->
     <!-- 依赖全部放站内：跨域脚本要等 DNS+TLS+排队，实测每个 1.5s+，是首屏最大一笔开销。
          全部 defer：并行下载、按序执行、不挡解析。tailwind 407KB，同步会卡住整个 HTML 解析。
          云同步 SDK 改为按需加载（__rphubLoadCloudSdk），只在真的要登云时才拉。 -->
@@ -49,10 +46,8 @@
          之前 tailwind.js 是同步脚本，407KB 会把 HTML 解析整个卡住。 -->
     <script>document.write('<link rel="stylesheet" href="assets/css/theme.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
         + '<link rel="stylesheet" href="assets/css/styles.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
-        + '<link rel="stylesheet" href="assets/css/visual-refresh.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
         + '<link rel="stylesheet" href="assets/css/play-edit.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
-        + '<link rel="stylesheet" href="assets/css/nightsea.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">'
-        + '<link rel="stylesheet" href="assets/css/workshop.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">');</script>
+        + '<link rel="stylesheet" href="assets/css/atelier-redesign.css?v=' + document.querySelector('meta[name="rphub-build"]').content + '">');</script>
     <script defer src="assets/js/tailwind-theme.js?v=2026-11-22.1"></script>
 </head>
 <body class="bg-gray-50 text-gray-900 font-sans selection:bg-primary-200 selection:text-primary-900">
@@ -85,28 +80,9 @@
             </path>
         </symbol>
     </svg>
-    <div class="entry-transition" aria-hidden="true">
-        <div class="entry-transition-brand">
-            <div class="entry-transition-book">
-                <svg viewBox="0 0 64 48" fill="none" aria-hidden="true">
-                    <path d="M4 8q14-6 28 0 14-6 28 0v34q-14-6-28 0-14-6-28 0Z" fill="#f6f9fe" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                    <path d="M32 8v34" stroke="currentColor" stroke-width="1.5" />
-                    <path d="M10 16q8-3 16 0m-16 7q8-3 16 0m-16 7q8-3 12-1m16-13q8-3 16 0m-16 7q8-3 16 0m-16 7q8-3 12-1" stroke="currentColor" stroke-opacity=".3" stroke-linecap="round" />
-                </svg>
-                <svg class="entry-book-page" viewBox="0 0 28 48" fill="none" aria-hidden="true">
-                    <path d="M0 8q14-6 28 0v34q-14-6-28 0Z" fill="#f6f9fe" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                    <path d="M6 16q8-3 16 0m-16 7q8-3 16 0m-16 7q8-3 12-1" stroke="currentColor" stroke-opacity=".3" stroke-linecap="round" />
-                </svg>
-            </div>
-            <div class="entry-transition-logo">
-                <span class="entry-logo-rp">RP</span>
-                <span class="entry-logo-hub">HUB</span>
-            </div>
-        </div>
-    </div>
-
-    <div id="app" v-cloak class="h-full flex flex-col md:flex-row relative"
-        :class="{ 'app-native-fullscreen': isChatFullscreen, 'mobile-keyboard-active': isMobileKeyboardOpen }">
+    <div id="app" v-cloak class="h-full flex flex-col md:flex-row relative">
+        <div class="chapter-shell h-full w-full flex flex-col md:flex-row relative"
+            :class="{ 'app-native-fullscreen': isChatFullscreen, 'mobile-keyboard-active': isMobileKeyboardOpen, 'chapter-reading': currentView === 'chat' && !!currentCharacter, 'chapter-home': currentView === 'home' || (currentView === 'chat' && !currentCharacter) }">
         <component is="style" v-if="settings.fontSize">
             .markdown-body :not(h1):not(h2):not(h3):not(h4):not(h5):not(h6):not(small):not(sub):not(sup):not(code):not(.memory-cite) {
             font-size: inherit !important;
@@ -129,12 +105,31 @@
             @update:current-view="currentView = $event"
             @close="closeNavigation"></app-navigation>
 
-        <div class="app-main flex-1 flex flex-col h-full overflow-hidden bg-gray-50 relative" :inert="isNavigationOpen">
+        <nav class="chapter-dock" v-if="!isChatFullscreen && !isMobileKeyboardOpen" :inert="isNavigationOpen || showUserSetupModal" aria-label="主要导航">
+            <div class="chapter-emblem" aria-hidden="true">rp<span>—</span></div>
+            <button :class="{ active: currentView === 'home' || (currentView === 'chat' && !currentCharacter) }" :aria-current="currentView === 'home' || (currentView === 'chat' && !currentCharacter) ? 'page' : null" @click="currentView = 'home'">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 10 8-7 8 7v10h-6v-6h-4v6H4Z"/></svg><span>首页</span>
+            </button>
+            <button :class="{ active: currentView === 'characters' }" :aria-current="currentView === 'characters' ? 'page' : null" @click="currentView = 'characters'">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2M3 3h3m12 0h3"/></svg><span>角色</span>
+            </button>
+            <button :class="{ active: currentView === 'generator' }" :aria-current="currentView === 'generator' ? 'page' : null" @click="currentView = 'generator'">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 17 1 4 4-1L21 9l-5-5ZM13 7l5 5M4 4h5M6.5 1.5v5"/></svg><span>创作</span>
+            </button>
+            <button :class="{ active: currentView === 'novel' }" :aria-current="currentView === 'novel' ? 'page' : null" @click="currentView = 'novel'">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4q5-1 9 2 4-3 9-2v15q-5-1-9 2-4-3-9-2ZM12 6v15"/></svg><span>小说</span>
+            </button>
+            <button class="app-nav-trigger chapter-directory-trigger" @click="toggleNavigation" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h12M3 12h18M9 18h12"/></svg><span>目录</span>
+            </button>
+        </nav>
+
+        <div class="app-main flex-1 flex flex-col h-full overflow-hidden bg-gray-50 relative" :inert="isNavigationOpen || showUserSetupModal">
 
 
 
             <!-- Chat View -->
-            <div v-show="currentView === 'chat'" :class="['chat-view-root flex flex-row h-full relative', { 'is-copilot-resizing': copilot.resizing, 'nightsea-lounge': !currentCharacter, 'nightsea-reading': !!currentCharacter }]">
+            <div v-show="currentView === 'chat' || currentView === 'home'" :class="['chat-view-root flex flex-row h-full relative', { 'is-copilot-resizing': copilot.resizing, 'nightsea-lounge': currentView === 'home' || !currentCharacter, 'nightsea-reading': currentView !== 'home' && !!currentCharacter }]">
                 <div class="chat-stage-pane flex-1 flex flex-col h-full min-w-0 relative overflow-hidden">
 
                 <!-- Character Background Layer -->
@@ -320,19 +315,22 @@
                     <!-- 实际内容容器 -->
                     <div class="relative h-12 flex items-center justify-between px-4 pointer-events-auto">
                         <div class="flex items-center min-w-0">
-                            <button v-if="!isChatFullscreen" @click="toggleNavigation"
+                            <button v-if="currentCharacter && currentView !== 'home' && !isChatFullscreen" @click="currentView = 'home'" class="chapter-back" aria-label="回到首页">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg>
+                            </button>
+                            <button v-else-if="!isChatFullscreen" @click="toggleNavigation"
                                 class="app-nav-trigger app-nav-trigger--chat" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel">
                                 <svg class="w-6 h-6" fill="none" stroke="currentColor"><use href="#icon-menu"></use></svg>
                             </button>
-                            <div v-if="currentCharacter" class="flex items-center min-w-0 cursor-pointer"
+                            <div v-if="currentCharacter && currentView !== 'home'" class="chapter-scene-title flex items-center min-w-0 cursor-pointer"
                                 @click="showDescriptionPanel = !showDescriptionPanel">
-                                <img :src="currentCharacterAvatar"
+                                <img v-if="currentCharacterAvatar" :src="currentCharacterAvatar" alt=""
                                     class="w-9 h-9 rounded-full object-cover border border-white/20 shadow-sm flex-shrink-0">
-                                <span class="ml-2 font-medium text-white truncate drop-shadow-md">{{
+                                <span v-else class="chapter-scene-monogram" aria-hidden="true">{{ (currentCharacter.name || '角').charAt(0) }}</span>
+                                <span class="ml-2 font-medium truncate">{{
                                     currentCharacter.name }}</span>
-                                <button
-                                    class="ml-1 p-1.5 text-white/60 hover:text-white hover:bg-white/20 rounded-full transition-all flex-shrink-0"
-                                    :class="{'bg-white/20 text-white': showDescriptionPanel}">
+                                <button aria-label="角色详情" :aria-expanded="showDescriptionPanel"
+                                    class="ml-1 p-1.5 rounded-full flex-shrink-0">
                                     <svg class="desc-panel-chevron w-4 h-4"
                                         :class="{'rotate-180': showDescriptionPanel}" fill="none" stroke="currentColor"
                                         viewBox="0 0 24 24">
@@ -341,9 +339,13 @@
                                     </svg>
                                 </button>
                             </div>
-                            <div v-else class="sea-wordmark">RP HUB <span> / STORY ATELIER</span></div>
+                            <div v-else class="sea-wordmark">rp<span>—</span> <small>叙事之间</small></div>
                         </div>
                         <div class="flex items-center gap-0">
+                            <button v-if="currentCharacter && currentView !== 'home' && !isChatFullscreen" @click="toggleNavigation"
+                                class="app-nav-trigger chat-header-button" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h14" stroke-width="1.5"/></svg>
+                            </button>
                             <button @click="toggleChatFullscreen" class="chat-header-button"
                                 :title="isChatFullscreen ? '退出全屏' : '全屏聊天'">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -379,25 +381,35 @@
                     @scroll="handleChatScroll"
                     class="flex-1 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-14 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : ''">
-                    <div v-if="!currentCharacter" class="nightsea-landing">
-                        <div class="sea-prologue">
-                            <div class="sea-kicker">STORY STUDIO <i></i> 创作工坊</div>
-                            <h1>把故事，写成<br>正在发生的事<span>。</span></h1>
-                            <p>从一个念头开始，搭建角色、世界与下一段旅程。</p>
-                            <div class="sea-links">
-                                <button @click="currentView = 'characters'">打开角色库 <span>→</span></button>
-                                <button @click="createNewCharacter()">＋ 创建角色</button>
+                    <div v-if="currentView === 'home' || !currentCharacter" class="studio-home">
+                        <section class="studio-cover" aria-labelledby="studio-title">
+                            <div class="studio-intro">
+                                <div class="studio-kicker">A PLACE FOR OTHER LIVES</div>
+                                <h1 id="studio-title">生活之外，<br>还有<span>万千人生。</span></h1>
+                                <p>推开一扇门，成为故事里的人。</p>
+                                <div class="studio-actions">
+                                    <button @click="currentView = 'characters'">探索角色 <span aria-hidden="true">↗</span></button>
+                                    <button @click="createNewCharacter()">写一个新角色 <span aria-hidden="true">＋</span></button>
+                                </div>
                             </div>
-                        </div>
-                        <div class="sea-signature" aria-hidden="true">RP HUB　✦　STORY ATELIER</div>
+                            <figure class="studio-illustration"><img src="assets/art/story-gate.svg" alt="通向另一段人生的山间门扉" decoding="async"><figcaption>每一次选择，都是故事的新方向。</figcaption></figure>
+                        </section>
+                        <button v-if="currentCharacter" class="chapter-resume" @click="currentView = 'chat'">
+                            <span class="chapter-resume-label">上次的故事</span><strong>{{ currentCharacter.name }}</strong><span>继续对话 ↗</span>
+                        </button>
+                        <nav class="studio-links" aria-label="创作快捷入口">
+                            <button @click="currentView = 'generator'"><b>01</b><span>造一个世界<small>角色卡工坊</small></span><i>↗</i></button>
+                            <button @click="currentView = 'novel'"><b>02</b><span>写一部长篇<small>小说工坊</small></span><i>↗</i></button>
+                            <button @click="currentView = 'settings'"><b>03</b><span>连接灵感<small>模型与接口设置</small></span><i>↗</i></button>
+                        </nav>
                     </div>
                     <div v-else-if="chatHistory.length === 0" class="chat-empty">
                         <img :src="currentCharacterAvatar" class="chat-empty__avatar" alt="">
                         <p class="chat-empty__title">开始与 {{ currentCharacter.name }} 对话吧</p>
                     </div>
 
-                    <template v-if="currentCharacter && chatHistory.length > 0">
-                    <template v-for="({ msg, index }, displayIndex) in displayedChatMessages" :key="index">
+                    <template v-if="currentView !== 'home' && currentCharacter && chatHistory.length > 0">
+                    <template v-for="({ msg, index, wide }, displayIndex) in displayedChatMessages" :key="index">
                     <div ref="messageElements"
                         :data-role="msg.role"
                         :data-chat-index="index"
@@ -405,7 +417,7 @@
                         :class="['flex w-full scroll-reveal-container', settings.immersiveMode ? 'immersive-message-row' : 'standard-message-row', msg.isSelf ? 'justify-end' : 'justify-start', msg.skipReveal ? 'reveal-active' : (settings.immersiveMode ? 'scroll-reveal-center' : (msg.isSelf ? 'scroll-reveal-right' : 'scroll-reveal-left'))]"
                         :style="{ transitionDelay: (displayIndex % 5) * 50 + 'ms' }">
                         <div
-                            :class="['flex centered-message-shell max-w-[99%]', settings.immersiveMode ? 'immersive-message-shell' : 'standard-message-shell', messageUsesWideLayout(msg) || msg.isEditing_Message ? 'w-full' : '', msg.isSelf ? 'flex-row-reverse' : 'flex-row']">
+                            :class="['flex centered-message-shell max-w-[99%]', settings.immersiveMode ? 'immersive-message-shell' : 'standard-message-shell', wide || msg.isEditing_Message ? 'w-full' : '', msg.isSelf ? 'flex-row-reverse' : 'flex-row']">
                             <!-- Avatar -->
                             <div v-show="!settings.immersiveMode"
                                 :class="['flex-shrink-0 select-none', msg.shouldAnimate && msg.role !== 'system' ? 'animate-message-fade-in' : '']">
@@ -425,19 +437,19 @@
                             </div>
 
                             <div
-                                :class="['flex flex-col min-w-0', settings.immersiveMode ? 'immersive-message-column' : '', messageUsesWideLayout(msg) || msg.isEditing_Message ? 'flex-1 w-full' : '', msg.isSelf ? 'items-end' : 'items-start']">
+                                :class="['flex flex-col min-w-0', settings.immersiveMode ? 'immersive-message-column' : '', wide || msg.isEditing_Message ? 'flex-1 w-full' : '', msg.isSelf ? 'items-end' : 'items-start']">
                                 <!-- Name (Outside Bubble) -->
                                 <div v-show="!settings.immersiveMode"
                                     :class="['msg-name-tag truncate max-w-[210px] md:max-w-[250px]', msg.isSelf ? 'ml-auto mr-1' : 'mr-auto ml-1', msg.shouldAnimate && msg.role !== 'system' ? 'animate-message-fade-in' : '']">
-                                    {{ msg.name || (msg.role === 'user' ? user.name : (currentCharacter.name || 'Unknown')) }}
+                                    <span class="chapter-message-order">{{ String(index + 1).padStart(2, '0') }}</span>{{ msg.name || (msg.role === 'user' ? user.name : (currentCharacter.name || 'Unknown')) }}
                                 </div>
                                 <!-- Message Bubble -->
                                 <div class="group relative min-w-0 max-w-full"
-                                    :class="{'w-full': messageUsesWideLayout(msg) || msg.isEditing_Message, 'message-edit-group': msg.isEditing_Message}">
+                                    :class="{'w-full': wide || msg.isEditing_Message, 'message-edit-group': msg.isEditing_Message}">
                                     <div @click="handleGeneratedImageReroll($event, index)"
                                         :class="['msg-bubble-glass p-0 text-sm md:text-base leading-relaxed overflow-hidden',
                                         msg.shouldAnimate && !(msg.role === 'assistant' && msg.reasoning) ? (msg.role === 'system' ? 'animate-bubble-swap' : 'animate-message-in') : '',
-                                        messageUsesWideLayout(msg) || msg.isEditing_Message ? 'w-full' : '',
+                                        wide || msg.isEditing_Message ? 'w-full' : '',
                                         msg.isSelf ? 'msg-bubble--self' : msg.role === 'system' ? 'msg-bubble--system' : '']">
 
 
@@ -480,7 +492,7 @@
                                         </div>
 
                                         <div v-else class="message-content-wrapper" @click="openMemoryCitation"
-                                            :class="{'w-full': messageUsesWideLayout(msg), 'has-user-images': msg.role === 'user' && Array.isArray(msg.imageAttachments) && msg.imageAttachments.length}">
+                                            :class="{'w-full': wide, 'has-user-images': msg.role === 'user' && Array.isArray(msg.imageAttachments) && msg.imageAttachments.length}">
                                             <!-- 系统指令：单独一张卡，跟剧情正文分开，一眼能看出这不是角色说的话 -->
                                             <div v-if="msg.role === 'user' && msg.systemDirective"
                                                 class="mx-3 my-3 rounded-xl border border-amber-200 bg-amber-50/90 px-2.5 py-2">
@@ -493,7 +505,7 @@
                                             <div v-if="msg.role === 'user' && Array.isArray(msg.imageAttachments) && msg.imageAttachments.length"
                                                 :class="['grid gap-1.5 p-1', msg.imageAttachments.length === 1 ? 'grid-cols-1 w-fit' : 'grid-cols-2 w-[min(24rem,78vw)]']">
                                                 <img v-for="(image, imageIndex) in msg.imageAttachments"
-                                                    :key="`${index}-image-${imageIndex}`" :src="image.dataUrl"
+                                                    :key="`${index}-image-${imageIndex}`" :src="image.dataUrl" loading="lazy" decoding="async"
                                                     :class="['block rounded-xl bg-white', msg.imageAttachments.length === 1 ? 'justify-self-start w-auto max-w-[min(24rem,78vw)] h-auto max-h-[26rem] object-contain' : ('w-full ' + (msg.imageAttachments.length === 3 && imageIndex === 0 ? 'col-span-2 h-48 object-cover' : 'h-36 object-cover'))]"
                                                     :alt="`用户发送的图片 ${imageIndex + 1}`">
                                             </div>
@@ -842,7 +854,7 @@
                 </div>
 
                 <!-- Input Area (Floating Island) -->
-                <div
+                <div v-show="currentView !== 'home' && !!currentCharacter"
                     class="input-area-mobile absolute bottom-0 left-0 right-0 w-full p-2 md:p-3 z-30 pointer-events-none flex justify-center flex-shrink-0">
                     <div class="input-island relative w-full max-w-lg md:max-w-[32rem] pointer-events-auto flex flex-col">
                         <transition enter-active-class="transition duration-300 ease-spring"
@@ -1717,7 +1729,7 @@
                                         d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z">
                                     </path>
                                 </svg>
-                                角色卡管理
+                                人物与故事
                             </h2>
                         </div>
 
@@ -1824,13 +1836,14 @@
                             </path>
                         </svg>
                     </div>
-                    <h3 class="text-xl font-bold text-gray-800 mb-2">{{ characterSearchQuery ? '没有找到这位角色' : '书架还空着' }}</h3>
-                    <p class="text-gray-500 max-w-xs mx-auto mb-6">{{ characterSearchQuery ? '换个名字，再找一次。' : '写下名字和开场白，让第一个故事启航。' }}</p>
+                    <h3 class="text-xl font-bold text-gray-800 mb-2">{{ characterSearchQuery ? '没有找到这位角色' : '还没有角色' }}</h3>
+                    <p class="text-gray-500 max-w-xs mx-auto mb-6">{{ characterSearchQuery ? '换个名字，再找一次。' : '导入已有的角色卡，或从名字和开场白写起。' }}</p>
                     <div class="flex flex-col md:flex-row gap-3 justify-center">
                         <button v-if="characterSearchQuery" @click="characterSearchQuery = ''"
                             class="px-6 py-2.5 bg-gray-100 text-gray-700 rounded-xl font-bold hover:bg-gray-200 transition-colors">
                             清除检索
                         </button>
+                        <button v-else @click="showAddCharacterMenu = true" class="studio-add">添加角色</button>
                         <button @click="currentView = 'generator'"
                             class="px-6 py-2.5 bg-primary-50 text-primary-600 rounded-xl font-bold hover:bg-primary-100 transition-colors flex items-center justify-center">
                             <svg class="w-5 h-5 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1908,15 +1921,16 @@
 
             <!-- Settings View -->
             <div v-if="currentView === 'settings'" class="management-view settings-view">
-                <settings-page-header title="设置" @menu="toggleNavigation">
+                <settings-page-header title="偏好与连接" @menu="toggleNavigation">
                     <template #icon>
                         <svg class="w-6 h-6 md:w-7 md:h-7 mr-2 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-settings"></use></svg>
                     </template>
                 </settings-page-header>
+                <nav class="chapter-settings-tabs" aria-label="设置章节"><a href="#profile-settings">01 身份</a><a href="#connection-settings">02 连接</a><a href="#experience-settings">03 体验</a></nav>
                 <div class="settings-stack">
 
                     <!-- User Settings -->
-                    <div class="settings-card">
+                    <div class="settings-card" id="profile-settings">
                         <div class="settings-card__header">
 
                             <div class="settings-card__title">
@@ -2148,7 +2162,7 @@
                     </section>
 
                     <!-- API Settings - Optimized UI -->
-                    <div class="settings-card">
+                    <div class="settings-card" id="connection-settings">
                         <div
                             class="settings-card__header">
                             <div class="settings-card__title">
@@ -2339,7 +2353,7 @@
 
                                 <!-- 主对话模型：整段对话走这个 -->
                                 <div class="pt-5 border-t border-gray-100 mt-5">
-                                    <div class="rounded-xl border border-primary-100 bg-primary-50/40 px-3 py-2.5">
+                                    <div class="rounded-md border border-primary-100 bg-primary-50/40 px-3 py-2.5">
                                         <div class="flex items-center gap-3">
                                             <span class="w-1.5 h-1.5 rounded-full shrink-0 bg-primary-500"></span>
                                             <div class="min-w-0 flex-1">
@@ -2372,17 +2386,17 @@
                                                 每轮携带历史
                                             </h4>
                                             <p class="mt-1 text-xs text-gray-400 leading-relaxed">
-                                                只限制本轮发送给模型的历史；完整聊天记录与导出不会删改。最新用户输入始终保留，过长旧正文只在请求副本中折叠。
+                                                按字符控制请求长度，不等于 Token 数。优先保留前置设定、最新输入和工具回执，必要时会超出预算。完整记录与导出不变。
                                             </p>
                                         </div>
                                         <select v-model.number="settings.contextBudget"
-                                            class="settings-control text-xs font-semibold ml-auto"
-                                            style="width:auto;min-height:0;padding:0.35rem 0.6rem"
+                                            class="settings-control text-xs font-semibold ml-auto w-auto min-h-0"
+                                            style="padding:0.45rem 0.7rem"
                                             aria-label="每轮携带多少历史">
-                                            <option :value="40000">4 万字</option>
-                                            <option :value="60000">6 万字</option>
-                                            <option :value="80000">8 万字（默认）</option>
-                                            <option :value="120000">12 万字</option>
+                                            <option :value="40000">4 万字符 · 精简</option>
+                                            <option :value="60000">6 万字符 · 默认</option>
+                                            <option :value="80000">8 万字符 · 长对话</option>
+                                            <option v-if="![40000, 60000, 80000].includes(settings.contextBudget)" :value="settings.contextBudget">{{ settings.contextBudget }} 字符 · 自定义</option>
                                         </select>
                                     </div>
                                 </div>
@@ -2406,7 +2420,7 @@
 
                                     <div class="space-y-2">
                                         <div v-for="role in modelRoleRows" :key="role.key"
-                                            class="rounded-xl border border-gray-100 bg-gray-50/50 px-3 py-2.5">
+                                            class="rounded-md border border-gray-100 bg-gray-50/50 px-3 py-2.5">
                                             <div class="flex flex-wrap items-start gap-x-3 gap-y-2">
                                                 <div class="flex items-start gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
                                                     <span class="w-1.5 h-1.5 rounded-full shrink-0 mt-1.5"
@@ -2714,7 +2728,7 @@
                     </div>
 
                     <!-- Advanced Settings -->
-                    <div class="settings-card">
+                    <div class="settings-card" id="experience-settings">
                         <div
                             class="settings-card__header">
                             <div class="settings-card__title">
@@ -3273,7 +3287,7 @@
                                     <span class="meta-badge meta-badge--desktop" :class="getPresetRoleBadgeClass(preset)">
                                         {{ getPresetRoleDisplayLabel(preset) }}
                                     </span>
-                                    <span class="text-[10px] text-gray-400 tabular-nums">{{ String(preset.content || '').length }} 字</span>
+                                    <span class="shrink-0 whitespace-nowrap text-[10px] text-gray-400 tabular-nums">{{ String(preset.content || '').length }} 字</span>
                                 </div>
                             </div>
                         </div>
@@ -4307,6 +4321,7 @@
             </div>
         </modal-shell>
 
+        </div>
     </div>
 
     <script>

@@ -362,15 +362,35 @@
             : memory?.classicMemory && memory.summary ? [memory] : [];
     });
 
-    const embeddingCache = new WeakMap();
+    const EMBEDDING_CACHE_LIMIT = 256;
+    const embeddingCache = new Map();
+    const getEmbeddingCacheKey = memory => {
+        const encoded = String(memory.embeddingQ || '');
+        const head = encoded.slice(0, 24);
+        const tail = encoded.slice(-24);
+        let hash = 2166136261;
+        for (let i = 0; i < encoded.length; i++) {
+            hash ^= encoded.charCodeAt(i);
+            hash = Math.imul(hash, 16777619);
+        }
+        return `${memory.embeddingDims || 0}:${encoded.length}:${(hash >>> 0).toString(36)}:${head}:${tail}`;
+    };
     const getSummaryEmbedding = memory => {
         if (!memory?.embeddingQ) return [];
-        const cached = embeddingCache.get(memory);
-        if (cached?.encoded === memory.embeddingQ) return cached.value;
+        const key = getEmbeddingCacheKey(memory);
+        const cached = embeddingCache.get(key);
+        if (cached) {
+            embeddingCache.delete(key);
+            embeddingCache.set(key, cached);
+            return cached;
+        }
         try {
             const value = base64ToInt8Array(memory.embeddingQ);
             if (value.length !== memory.embeddingDims) return [];
-            embeddingCache.set(memory, { encoded: memory.embeddingQ, value });
+            embeddingCache.set(key, value);
+            if (embeddingCache.size > EMBEDDING_CACHE_LIMIT) {
+                embeddingCache.delete(embeddingCache.keys().next().value);
+            }
             return value;
         } catch (_) {
             return [];
@@ -496,50 +516,50 @@
             : message);
     };
 
+    // 成本只在本轮请求内累计。字符串 length 已是常数时间，不额外持有消息对象。
     const countContextMessageChars = message => {
         if (!message) return 0;
         const content = message.content;
+        const toolCalls = message.tool_calls;
         let size = typeof content === 'string' ? content.length
             : content == null ? 0 : JSON.stringify(content).length;
-        if (message.tool_calls) size += JSON.stringify(message.tool_calls).length;
+        if (toolCalls) size += JSON.stringify(toolCalls).length;
         return size;
     };
-    const measureContextChars = messages => (Array.isArray(messages) ? messages : [])
-        .reduce((sum, message) => sum + countContextMessageChars(message), 0);
     const trimContextToBudget = (messages, requestedBudget, historyStart = 0, options = {}) => {
         const list = Array.isArray(messages) ? messages : [];
         const hardMax = Math.max(10000, Number(options.hardMax) || 80000);
         const requested = Number(requestedBudget);
         const budget = Math.max(10000, Math.min(hardMax, Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : hardMax));
-        const totalBefore = measureContextChars(list);
-        const start0 = Math.max(0, Math.min(Number(historyStart) || 0, list.length));
-        const headChars = measureContextChars(list.slice(0, start0));
+        const suffix = Array.isArray(options.suffix) ? options.suffix : [];
+        const suffixChars = suffix.reduce((sum, message) => sum + countContextMessageChars(message), 0);
+        const start0 = Math.max(0, Math.min(Math.trunc(Number(historyStart) || 0), list.length));
+        let totalBefore = suffixChars, headChars = 0, totalTurns = 0;
         let lastUserIndex = -1;
-        for (let index = list.length - 1; index >= 0; index--) {
-            if (list[index]?.role === 'user') { lastUserIndex = index; break; }
+        const sizes = new Array(list.length);
+        for (let index = 0; index < list.length; index++) {
+            const message = list[index];
+            sizes[index] = countContextMessageChars(message);
+            totalBefore += sizes[index];
+            if (index < start0) headChars += sizes[index];
+            if (message?.role === 'user') lastUserIndex = index;
+            if (message?.role === 'user' || message?.role === 'assistant') totalTurns++;
         }
-        const totalTurns = list.reduce((count, message) => count + (['user', 'assistant'].includes(message?.role) ? 1 : 0), 0);
-        const tailFloor = Math.max(start0, list.length - Math.max(6, Math.min(10, totalTurns)));
+        const tailFloor = Math.max(start0, Math.min(lastUserIndex >= start0 ? lastUserIndex : list.length,
+            list.length - Math.max(6, Math.min(10, totalTurns))));
         let start = start0;
-        let current = totalBefore;
-        while (current > budget && start < tailFloor) {
-            current -= countContextMessageChars(list[start]);
-            start++;
-            while (start < tailFloor && list[start]?.role === 'tool') {
-                current -= countContextMessageChars(list[start]);
-                start++;
-            }
-        }
-        // Do not split a tool request from its tool results when removing old turns.
-        while (start > start0 && list[start]?.role === 'tool') start--;
-        if (start > start0 && list[start - 1]?.tool_calls) {
-            while (start < tailFloor && list[start]?.role === 'tool') start++;
+        let total = totalBefore;
+        while (total > budget && start < tailFloor) {
+            // 若工具回执跨过保留边界，整组留下，不能只删除 assistant 调用。
+            let next = start + 1;
+            while (list[next]?.role === 'tool') next++;
+            if (next > tailFloor) break;
+            while (start < next) total -= sizes[start++];
         }
         const result = [...list.slice(0, start0), ...list.slice(start)];
         const latestUserIndex = lastUserIndex < start
             ? lastUserIndex
             : start0 + lastUserIndex - start;
-        let total = measureContextChars(result);
         let clipped = 0;
         // If the most recent few turns alone exceed budget, shrink only the request copies.
         // The latest user message and tool-call structure remain intact.
@@ -553,7 +573,6 @@
             }
             if (candidate < 0) break;
             const message = result[candidate];
-            const before = countContextMessageChars(message);
             const overflow = total - budget;
             const targetLength = Math.max(800, Math.min(Math.floor(budget / 3), largest - Math.max(1, overflow) - 48));
             if (targetLength >= largest) break;
@@ -567,16 +586,17 @@
                 _contextTrimmed: true,
                 _sourceIndexes: []
             };
-            total += countContextMessageChars(result[candidate]) - before;
+            total += result[candidate].content.length - largest;
             clipped++;
         }
         return {
-            messages: result,
+            messages: suffix.length ? result.concat(suffix) : result,
             dropped: start - start0,
             clipped,
             total,
             original: totalBefore,
             headChars,
+            suffixChars,
             budget,
             overBudget: total > budget
         };
@@ -1632,13 +1652,9 @@
                         var command = slashTarget.getAttribute('data-slash');
                         if (command) window.triggerSlash(command);
                     }
-                    var start = Date.now();
-                    var tick = function() {
-                        if (Date.now() - start >= 600) return;
-                        updateHeight();
-                        requestAnimationFrame(tick);
-                    };
-                    tick();
+                    updateHeight();
+                    setTimeout(updateHeight, 120);
+                    setTimeout(updateHeight, 350);
                 });
                 window.addEventListener('DOMContentLoaded', function() {
                     document.querySelectorAll('img').forEach(function(img) {

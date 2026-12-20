@@ -16,9 +16,17 @@ const generateUUID = () => {
 };
 
 const parseCotCache = new Map();
+const MAX_PARSE_COT_CACHE_CHARS = 1500000;
+const MAX_PARSE_COT_CACHE_ENTRY_CHARS = 120000;
+let parseCotCacheChars = 0;
 const parseCot = (text) => {
     if (!text) return { cot: '', rawCot: '', ranges: [], closingTags: '', main: '', isFinished: false };
-    if (parseCotCache.has(text)) return parseCotCache.get(text);
+    const cached = parseCotCache.get(text);
+    if (cached) {
+        parseCotCache.delete(text);
+        parseCotCache.set(text, cached);
+        return cached;
+    }
 
     // 重复开标签仍属于分析；只有真正的闭合标签才能放行正文。
     const tokens = /<(html|script|style|ui_template_updates)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|`[^`\r\n]*`|<\s*(\/?)\s*(thinking|think|cot)\s*>|<\/?[a-zA-Z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
@@ -59,11 +67,16 @@ const parseCot = (text) => {
         .map((part, index) => index % 2 ? part : part.replace(/</g, '&lt;')).join('');
     const closingTags = [...openTags].reverse().map(tag => `</${tag}>`).join('');
     const result = { cot, rawCot, ranges, closingTags, main: mainContent.trim(), isFinished: hasCot && !openTags.length };
-    parseCotCache.set(text, result);
-    // Limit cache size to prevent memory leaks in extremely long sessions
-    if (parseCotCache.size > 2000) {
-        const firstKey = parseCotCache.keys().next().value;
-        parseCotCache.delete(firstKey);
+    // 流式长正文会产生大量只用一次的中间版本；超大正文直接绕过缓存，
+    // 其他正文按总字符数做 LRU，避免手机内存随长聊天线性增长。
+    if (text.length <= MAX_PARSE_COT_CACHE_ENTRY_CHARS) {
+        parseCotCache.set(text, result);
+        parseCotCacheChars += text.length;
+        while (parseCotCache.size > 2000 || parseCotCacheChars > MAX_PARSE_COT_CACHE_CHARS) {
+            const firstKey = parseCotCache.keys().next().value;
+            parseCotCache.delete(firstKey);
+            parseCotCacheChars -= firstKey.length;
+        }
     }
     return result;
 };
