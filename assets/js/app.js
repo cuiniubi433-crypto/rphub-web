@@ -618,6 +618,11 @@ const app = createApp({
             backgroundApiKey: '',
             backgroundModel: '',
             backgroundInstruction: '',
+            livingWorld: window.RPHubWorldContract ? { ...window.RPHubWorldContract.DEFAULT_SETTINGS } : {
+                enabled: false, precision: 'standard', smallModel: '', mediumModel: '', strongModel: '',
+                budgetInputTokens: 1500, budgetOutputTokens: 400, budgetInjectTokens: 500,
+                debugEnabled: false, allowAuthorOverride: true
+            },
             imageStyle: 'vertical',
             customImageArtists: '',
             imageModel: 'nai-diffusion-4-5-full',
@@ -2886,6 +2891,9 @@ const app = createApp({
                 }
                 normalizeRoleApiSettings();
                 normalizeChatSlotSettings();
+                if (livingWorldContract) {
+                    settings.livingWorld = livingWorldContract.normalizeSettings(settings.livingWorld);
+                }
                 settings.fontSize = normalizeFontSize(settings.fontSize);
                 if (settings.reasoningEffort === 'xhigh') settings.reasoningEffort = 'max';
                 if (!imageSizeOptions.some(option => option.value === settings.imageSize)) {
@@ -3167,7 +3175,7 @@ const app = createApp({
         });
         const backgroundReasoner = window.RPHubBackgroundReasoning.create({
             getScopeId: () => getCurrentStoryBranchScopeId(),
-            getConfig: () => ({ enabled: settings.backgroundEnabled, apiUrl: settings.backgroundApiUrl,
+            getConfig: () => ({ enabled: settings.backgroundEnabled, suppressed: isLivingWorldEnabled(), apiUrl: settings.backgroundApiUrl,
                 apiKey: settings.backgroundApiKey, model: settings.backgroundModel, instruction: settings.backgroundInstruction }),
             storage: window.RPHubStorage,
             callModel: ({apiUrl, apiKey, ...options}) => requestChatCompletion({ ...options, apiKey,
@@ -3182,6 +3190,367 @@ const app = createApp({
             })
         });
         const runBackgroundNow = () => backgroundReasoner.run({force: true});
+        // ── 活世界现实因果模拟引擎（默认关闭，开启后替代旧的自由文本背景报告注入）──
+        const livingWorldContract = window.RPHubWorldContract || null;
+        const isLivingWorldEnabled = () => settings.livingWorld?.enabled === true;
+        const getLivingWorldSettings = () => (livingWorldContract
+            ? livingWorldContract.normalizeSettings(settings.livingWorld)
+            : { enabled: false, precision: 'standard', smallModel: '', mediumModel: '', strongModel: '', budgetInputTokens: 1500, budgetOutputTokens: 400, budgetInjectTokens: 500, debugEnabled: false, allowAuthorOverride: true });
+        const livingWorldSettingsHost = ref(null);
+        let livingWorldSettingsHandle = null;
+        const livingWorldController = (livingWorldContract && window.RPHubWorldLedger?.create)
+            ? window.RPHubWorldLedger.create({
+                getScopeId: () => getCurrentStoryBranchScopeId(),
+                storage: window.RPHubStorage,
+                Contract: livingWorldContract,
+                onChange: () => { livingWorldSettingsHandle?.update?.(); }
+            })
+            : null;
+        const livingWorldModelForTier = (tier) => {
+            const cfg = getLivingWorldSettings();
+            if (tier === 'S') return cfg.smallModel || sideModelId() || settings.model || '';
+            if (tier === 'M') return cfg.mediumModel || settings.balancedModel || settings.uiTemplateModel || settings.model || '';
+            if (tier === 'L') return cfg.strongModel || settings.qualityModel || settings.model || '';
+            return settings.model || '';
+        };
+        const callLivingWorldModel = (tier) => {
+            const model = livingWorldModelForTier(tier);
+            if (!model) return null;
+            const trackType = tier === 'L' ? 'chat' : 'ui_template';
+            return async ({ messages, maxTokens, temperature = 0.2, signal }) => {
+                const cfg = getLivingWorldSettings();
+                const result = await requestTrackedChatCompletion({
+                    model,
+                    messages,
+                    temperature,
+                    max_tokens: maxTokens || cfg.budgetOutputTokens,
+                    stream: false,
+                    signal
+                }, trackType);
+                return { content: String(result?.content || ''), usage: result?.usage || null };
+            };
+        };
+        const livingWorldCallers = () => ({
+            callSmallModel: callLivingWorldModel('S'),
+            callMediumModel: callLivingWorldModel('M'),
+            callStrongModel: callLivingWorldModel('L')
+        });
+        const buildLivingWorldPlayerDelta = (deviceUpdates) => {
+            if (!deviceUpdates || typeof deviceUpdates !== 'object') return undefined;
+            const playerDelta = {};
+            const devices = {};
+            if (deviceUpdates.phone && typeof deviceUpdates.phone === 'object') devices.phone = deviceUpdates.phone;
+            if (deviceUpdates.headphones && typeof deviceUpdates.headphones === 'object') devices.headphones = deviceUpdates.headphones;
+            if (Object.keys(devices).length) playerDelta.devices = devices;
+            if (deviceUpdates.player && typeof deviceUpdates.player === 'object') {
+                Object.assign(playerDelta, deviceUpdates.player);
+            }
+            return Object.keys(playerDelta).length ? playerDelta : undefined;
+        };
+        const mergeLivingWorldPlayerUnread = (baseDelta, currentLedger, unreadIncrement) => {
+            if (!unreadIncrement) return baseDelta;
+            const out = baseDelta ? { ...baseDelta } : {};
+            const devices = out.devices ? { ...out.devices } : {};
+            const phone = devices.phone ? { ...devices.phone } : {};
+            phone.unreadCount = (currentLedger?.player?.devices?.phone?.unreadCount || 0) + unreadIncrement;
+            devices.phone = phone;
+            out.devices = devices;
+            return out;
+        };
+        const getLivingWorldContextSummaries = () => ({
+            characterSummary: `${currentCharacter.value?.name || ''}：${String(getCurrentCharacterPrompt() || '').slice(0, 600)}`,
+            worldBookSummary: [...worldInfo.value, ...globalWorldInfo.value]
+                .filter(entry => entry && entry.enabled !== false)
+                .map(entry => `${entry.comment || ''}: ${entry.content || ''}`)
+                .join('\n').slice(0, 800)
+        });
+        const getLivingWorldPreTurnBlock = () => {
+            if (!isLivingWorldEnabled() || !livingWorldController || !window.RPHubWorldPerception) return '';
+            const cfg = getLivingWorldSettings();
+            const ledger = livingWorldController.state.ledger;
+            return window.RPHubWorldPerception.buildMainPromptBlock(ledger, {
+                maxTokens: cfg.budgetInjectTokens,
+                maxCount: livingWorldContract.DEFAULT_BUDGET.maxPendingPercepts
+            });
+        };
+        const markLivingWorldDelivered = async ({ turn, floor, perceptIds } = {}) => {
+            if (!isLivingWorldEnabled() || !livingWorldController) return;
+            const ledger = livingWorldController.state.ledger;
+            const ids = Array.isArray(perceptIds) && perceptIds.length
+                ? perceptIds
+                : (ledger?.percepts || [])
+                    .filter(p => p && !p.delivered && (p.stage === 'perceivable' || p.stage === 'noticed' || p.stage === 'understood') && p.spoilerFree !== false)
+                    .slice(0, livingWorldContract.DEFAULT_BUDGET.maxPendingPercepts)
+                    .map(p => p.id);
+            if (!ids.length) return;
+            livingWorldController.state.ledger = livingWorldController.markPerceptsDelivered(ledger, ids, { turn, floor });
+            livingWorldController.state.version += 1;
+            await livingWorldController.persist();
+        };
+        const applyLivingWorldStateChanges = (ledger, stateChanges, meta = {}) => {
+            if (!Array.isArray(stateChanges) || !stateChanges.length || !livingWorldController) return ledger;
+            const spaceUpdates = [];
+            const entityUpdates = [];
+            const newThreads = [];
+            const closedThreads = [];
+            let playerDelta;
+            for (const ch of stateChanges) {
+                if (!ch || typeof ch !== 'object' || !ch.patch || typeof ch.patch !== 'object') continue;
+                const kind = String(ch.kind || '').toLowerCase();
+                const id = String(ch.id || '').trim();
+                if (kind === 'space' && id) spaceUpdates.push({ id, ...ch.patch });
+                else if (kind === 'entity' && id) entityUpdates.push({ id, ...ch.patch });
+                else if (kind === 'thread' && id) {
+                    if (['resolved', 'abandoned', 'expired'].includes(ch.patch.status)) {
+                        closedThreads.push({ id, status: ch.patch.status, reason: ch.patch.resolvedReason || ch.patch.reason || '' });
+                    } else {
+                        newThreads.push({ id, ...ch.patch });
+                    }
+                } else if (kind === 'player') {
+                    playerDelta = { ...(playerDelta || {}), ...ch.patch };
+                }
+            }
+            if (!spaceUpdates.length && !entityUpdates.length && !newThreads.length && !closedThreads.length && !playerDelta) return ledger;
+            return livingWorldController.applyDeltas(ledger, { spaceUpdates, entityUpdates, newThreads, closedThreads, player: playerDelta }, meta);
+        };
+        const runLivingWorldPreTurn = async ({ userText, turn, floor, messageId, signal } = {}) => {
+            if (!isLivingWorldEnabled() || !livingWorldController || !window.RPHubWorldExtractor || !window.RPHubWorldEngine) return '';
+            const cfg = getLivingWorldSettings();
+            const scopeId = getCurrentStoryBranchScopeId();
+            if (!scopeId) return '';
+            if (!livingWorldController.state.loaded || livingWorldController.state.scopeId !== scopeId) {
+                await livingWorldController.load(scopeId);
+            }
+            const ledger = livingWorldController.state.ledger;
+            const ruleExtract = window.RPHubWorldExtractor.extractByRules({
+                userText: String(userText || ''),
+                assistantText: '',
+                currentClock: ledger.clock,
+                messageId: messageId || '',
+                turn: turn || 0
+            });
+            if (!cfg.allowAuthorOverride) ruleExtract.authorOverride = null;
+            const needsSettle = window.RPHubWorldExtractor.needsPreTurnSettlement(ruleExtract);
+            if (needsSettle) {
+                const ticket = livingWorldController.nextTicket();
+                const callers = livingWorldCallers();
+                const ctx = getLivingWorldContextSummaries();
+                const elapsedMinutes = ruleExtract.timeIntent?.minutes || 0;
+                const baseClock = window.RPHubWorldTime?.advanceClock
+                    ? window.RPHubWorldTime.advanceClock(ledger.clock, elapsedMinutes, { turn, floor, messageId })
+                    : ledger.clock;
+                const stepRes = await window.RPHubWorldEngine.runStep({
+                    ledger,
+                    extractResult: { data: ruleExtract },
+                    elapsedMinutes,
+                    nowMinutes: baseClock.storyMinutes,
+                    precision: cfg.precision,
+                    characterSummary: ctx.characterSummary,
+                    worldBookSummary: ctx.worldBookSummary,
+                    budgetInputTokens: cfg.budgetInputTokens,
+                    budgetOutputTokens: cfg.budgetOutputTokens,
+                    callSmallModel: callers.callSmallModel,
+                    callMediumModel: callers.callMediumModel,
+                    callStrongModel: callers.callStrongModel,
+                    signal
+                });
+                if (!livingWorldController.isStaleTicket(ticket.scopeId, ticket.epoch)) {
+                    const engineData = stepRes?.data || {};
+                    const filtered = window.RPHubWorldPerception
+                        ? window.RPHubWorldPerception.filterEventsToPercepts(ledger, engineData.worldEvents || [])
+                        : { percepts: [], unreadIncrement: 0, traces: [] };
+                    let nextLedger = applyLivingWorldStateChanges(ledger, engineData.stateChanges, { turn, floor, messageId });
+                    nextLedger = livingWorldController.applyDeltas(nextLedger, {
+                        clock: elapsedMinutes > 0 ? baseClock : undefined,
+                        claims: ruleExtract.claims,
+                        facts: ruleExtract.facts,
+                        spaceUpdates: ruleExtract.spaceUpdates,
+                        entityUpdates: ruleExtract.entityUpdates,
+                        newThreads: [...(ruleExtract.threads || []), ...(engineData.newThreads || [])],
+                        closedThreads: engineData.closedThreads || [],
+                        worldEvents: engineData.worldEvents || [],
+                        percepts: filtered.percepts,
+                        nextChecks: engineData.nextChecks || [],
+                        player: mergeLivingWorldPlayerUnread(buildLivingWorldPlayerDelta(ruleExtract.deviceUpdates), ledger, filtered.unreadIncrement)
+                    }, { turn, floor, messageId });
+                    if (window.RPHubWorldPerception?.applyKnowledgeTransfer) {
+                        for (const ev of (engineData.worldEvents || [])) {
+                            for (const kt of (Array.isArray(ev?.knowledgeTransfers) ? ev.knowledgeTransfers : [])) {
+                                if (!kt || !kt.entityId || !(kt.fact || kt.factText)) continue;
+                                const tr = window.RPHubWorldPerception.applyKnowledgeTransfer(nextLedger, {
+                                    entityId: kt.entityId,
+                                    factText: kt.fact || kt.factText,
+                                    source: kt.source,
+                                    sourceEntityId: kt.sourceEntityId || ev.sourceId || '',
+                                    messageId: messageId || '',
+                                    turn: turn || 0,
+                                    asBelief: kt.asBelief === true || kt.source === 'inferred'
+                                });
+                                if (tr?.ledger) nextLedger = tr.ledger;
+                            }
+                        }
+                    }
+                    const meta = stepRes?.meta || {};
+                    nextLedger.stats.lastTier = meta.tier || 'N';
+                    nextLedger.stats.lastInputTokens = Number(meta.inputTokens) || 0;
+                    nextLedger.stats.lastOutputTokens = Number(meta.outputTokens) || 0;
+                    nextLedger.stats.lastRunAt = Date.now();
+                    if (meta.skipped) nextLedger.stats.skippedTurns += 1;
+                    else if (meta.tier === 'S') nextLedger.stats.modelCallsS += 1;
+                    else if (meta.tier === 'M') nextLedger.stats.modelCallsM += 1;
+                    else if (meta.tier === 'L') nextLedger.stats.modelCallsL += 1;
+                    if (meta.error) nextLedger.stats.lastError = String(meta.error).slice(0, 200);
+                    nextLedger = livingWorldController.takeSnapshot(nextLedger, { floor, turn, messageId, keyNode: true });
+                    livingWorldController.state.ledger = nextLedger;
+                    livingWorldController.state.version += 1;
+                    await livingWorldController.persist();
+                }
+            }
+            return getLivingWorldPreTurnBlock();
+        };
+        const runLivingWorldPostTurn = ({ userText, assistantText, turn, floor, messageId } = {}) => {
+            if (!isLivingWorldEnabled() || !livingWorldController || !window.RPHubWorldExtractor || !window.RPHubWorldEngine) return;
+            const scopeId = getCurrentStoryBranchScopeId();
+            if (!scopeId) return;
+            const cfg = getLivingWorldSettings();
+            const run = async (signal) => {
+                if (!isLivingWorldEnabled()) return;
+                if (!livingWorldController.state.loaded || livingWorldController.state.scopeId !== scopeId) {
+                    await livingWorldController.load(scopeId);
+                }
+                const ticket = livingWorldController.nextTicket();
+                if (livingWorldController.isStaleTicket(ticket.scopeId, ticket.epoch)) return;
+                const ledger = livingWorldController.state.ledger;
+                const callers = livingWorldCallers();
+                const extractRes = await window.RPHubWorldExtractor.extractTurn({
+                    userText: String(userText || ''),
+                    assistantText: String(assistantText || ''),
+                    currentClock: ledger.clock,
+                    playerState: ledger.player,
+                    knownEntities: Object.values(ledger.entities || {}).slice(0, 12),
+                    knownSpaces: Object.values(ledger.spaces || {}).slice(0, 12),
+                    messageId: messageId || '',
+                    turn: turn || 0,
+                    allowAuthorOverride: cfg.allowAuthorOverride,
+                    callSmallModel: callers.callSmallModel,
+                    budgetInputTokens: cfg.budgetInputTokens,
+                    budgetOutputTokens: cfg.budgetOutputTokens,
+                    signal
+                });
+                if (livingWorldController.isStaleTicket(ticket.scopeId, ticket.epoch)) return;
+                const extData = extractRes?.data || {};
+                const actionEst = window.RPHubWorldTime?.estimateActionMinutes
+                    ? window.RPHubWorldTime.estimateActionMinutes(`${userText || ''}\n${assistantText || ''}`, ledger.clock)
+                    : { minutes: 0 };
+                const elapsedMinutes = Math.max(0, Number(extData.timeIntent?.minutes ?? actionEst.minutes ?? 0) || 0);
+                const nextClock = (elapsedMinutes > 0 && window.RPHubWorldTime?.advanceClock)
+                    ? window.RPHubWorldTime.advanceClock(ledger.clock, elapsedMinutes, { turn, floor, messageId })
+                    : Object.assign({}, ledger.clock, { lastUpdatedTurn: turn || ledger.clock.lastUpdatedTurn, lastUpdatedFloor: floor || ledger.clock.lastUpdatedFloor, lastMessageId: messageId || ledger.clock.lastMessageId });
+                let working = livingWorldController.applyDeltas(ledger, {
+                    clock: nextClock,
+                    claims: extData.claims,
+                    facts: extData.facts,
+                    spaceUpdates: extData.spaceUpdates,
+                    entityUpdates: extData.entityUpdates,
+                    newThreads: extData.threads,
+                    player: buildLivingWorldPlayerDelta(extData.deviceUpdates)
+                }, { turn, floor, messageId });
+                const ctx = getLivingWorldContextSummaries();
+                const stepRes = await window.RPHubWorldEngine.runStep({
+                    ledger: working,
+                    extractResult: extractRes,
+                    elapsedMinutes,
+                    nowMinutes: working.clock.storyMinutes,
+                    precision: cfg.precision,
+                    characterSummary: ctx.characterSummary,
+                    worldBookSummary: ctx.worldBookSummary,
+                    budgetInputTokens: cfg.budgetInputTokens,
+                    budgetOutputTokens: cfg.budgetOutputTokens,
+                    callSmallModel: callers.callSmallModel,
+                    callMediumModel: callers.callMediumModel,
+                    callStrongModel: callers.callStrongModel,
+                    signal
+                });
+                if (livingWorldController.isStaleTicket(ticket.scopeId, ticket.epoch)) return;
+                const engineData = stepRes?.data || {};
+                const filtered = window.RPHubWorldPerception
+                    ? window.RPHubWorldPerception.filterEventsToPercepts(working, engineData.worldEvents || [])
+                    : { percepts: [], unreadIncrement: 0, traces: [] };
+                working = applyLivingWorldStateChanges(working, engineData.stateChanges, { turn, floor, messageId });
+                working = livingWorldController.applyDeltas(working, {
+                    newThreads: engineData.newThreads || [],
+                    closedThreads: engineData.closedThreads || [],
+                    worldEvents: engineData.worldEvents || [],
+                    percepts: filtered.percepts,
+                    nextChecks: engineData.nextChecks || [],
+                    player: mergeLivingWorldPlayerUnread(undefined, working, filtered.unreadIncrement)
+                }, { turn, floor, messageId });
+                // 补录知识传递（严格校验获知来源，推断写入 beliefs，不直接写入全知 facts）
+                if (window.RPHubWorldPerception?.applyKnowledgeTransfer) {
+                    for (const ev of (engineData.worldEvents || [])) {
+                        for (const kt of (Array.isArray(ev?.knowledgeTransfers) ? ev.knowledgeTransfers : [])) {
+                            if (!kt || !kt.entityId || !(kt.fact || kt.factText)) continue;
+                            const tr = window.RPHubWorldPerception.applyKnowledgeTransfer(working, {
+                                entityId: kt.entityId,
+                                factText: kt.fact || kt.factText,
+                                source: kt.source,
+                                sourceEntityId: kt.sourceEntityId || ev.sourceId || '',
+                                messageId: messageId || '',
+                                turn: turn || 0,
+                                asBelief: kt.asBelief === true || kt.source === 'inferred'
+                            });
+                            if (tr?.ledger) working = tr.ledger;
+                        }
+                    }
+                }
+                const extMeta = extractRes?.meta || {};
+                const engMeta = stepRes?.meta || {};
+                if (extMeta.usedModel) working.stats.modelCallsS += 1;
+                if (engMeta.skipped) working.stats.skippedTurns += 1;
+                else if (engMeta.tier === 'S') working.stats.modelCallsS += 1;
+                else if (engMeta.tier === 'M') working.stats.modelCallsM += 1;
+                else if (engMeta.tier === 'L') working.stats.modelCallsL += 1;
+                working.stats.lastTier = engMeta.tier || extMeta.tier || 'N';
+                working.stats.lastInputTokens = (Number(extMeta.inputTokens) || 0) + (Number(engMeta.inputTokens) || 0);
+                working.stats.lastOutputTokens = (Number(extMeta.outputTokens) || 0) + (Number(engMeta.outputTokens) || 0);
+                working.stats.lastRunAt = Date.now();
+                if (engMeta.error || extMeta.error) working.stats.lastError = String(engMeta.error || extMeta.error).slice(0, 200);
+                working = livingWorldController.takeSnapshot(working, { floor, turn, messageId });
+                livingWorldController.state.ledger = working;
+                livingWorldController.state.version += 1;
+                await livingWorldController.persist();
+            };
+            if (window.RPHubSideTasks?.enqueue) {
+                window.RPHubSideTasks.enqueue('活世界推演', run, { timeoutMs: 45000 }).catch(() => {});
+            } else {
+                run(undefined).catch(() => {});
+            }
+        };
+        const mountLivingWorldSettings = () => {
+            if (livingWorldSettingsHandle) {
+                try { livingWorldSettingsHandle.destroy(); } catch (_) {}
+                livingWorldSettingsHandle = null;
+            }
+            const el = livingWorldSettingsHost.value || (typeof document !== 'undefined' ? document.getElementById('living-world-settings-host') : null);
+            if (!el || !window.RPHubWorldSettings?.mount) return;
+            livingWorldSettingsHandle = window.RPHubWorldSettings.mount(el, {
+                getSettings: () => settings.livingWorld,
+                onUpdateSettings: (next) => {
+                    settings.livingWorld = livingWorldContract ? livingWorldContract.normalizeSettings(next) : next;
+                    if (isLivingWorldEnabled()) backgroundReasoner.cancel();
+                },
+                getLedger: () => livingWorldController?.state?.ledger || null,
+                getStats: () => livingWorldController?.state?.ledger?.stats || null,
+                getModelOptions: () => [settings.model, settings.fastModel, settings.balancedModel, settings.qualityModel, settings.uiTemplateModel].filter(Boolean),
+                onResetWorld: async () => {
+                    if (!livingWorldController) return;
+                    await livingWorldController.resetScope(getCurrentStoryBranchScopeId());
+                    livingWorldSettingsHandle?.update?.();
+                    showToast('当前分支的活世界状态已重置', 'success');
+                },
+                onConfirm: (msg) => showVueConfirmModal('重置活世界状态', msg, '确认重置', '取消')
+            });
+        };
         const generatedImageTasks = new Map();
         const MAX_GENERATED_IMAGE_TASKS = 48;
         let generatedImageObserver = null;
@@ -3626,7 +3995,16 @@ const app = createApp({
             return currentCharacterIndex.value >= 0 ? characters.value[currentCharacterIndex.value] : null;
         });
         watch(() => getCurrentStoryBranchScopeId(), () => backgroundReasoner.load());
-        watch(() => [settings.backgroundEnabled, settings.backgroundApiUrl, settings.backgroundApiKey, settings.backgroundModel, settings.backgroundInstruction], () => backgroundReasoner.cancel());
+        watch(() => getCurrentStoryBranchScopeId(), () => { livingWorldController?.load?.(); });
+        watch(() => [settings.backgroundEnabled, settings.backgroundApiUrl, settings.backgroundApiKey, settings.backgroundModel, settings.backgroundInstruction, settings.livingWorld?.enabled], () => backgroundReasoner.cancel());
+        watch(() => [showChatModelSelector.value, settings.roleSlotsPanelTab], () => {
+            if (showChatModelSelector.value && settings.roleSlotsPanelTab === 'background') {
+                nextTick(mountLivingWorldSettings);
+            } else if (livingWorldSettingsHandle) {
+                try { livingWorldSettingsHandle.destroy(); } catch (_) {}
+                livingWorldSettingsHandle = null;
+            }
+        });
         // 场景备忘 / 导演小纸条 / 叙事颗粒度：聊天里随手改，不用跳设置页。
         const chatNotes = window.RPHubChatNotes.create({
             getScopeId: () => getCurrentStoryBranchScopeId(),
@@ -7816,6 +8194,9 @@ const app = createApp({
                     });
                 }
                 classicMemories.value = [];
+                if (livingWorldController) {
+                    livingWorldController.resetScope(getCurrentStoryBranchScopeId()).catch(() => {});
+                }
                 resetUiTemplateRuntimeState();
                 saveData();
                 showToast('聊天记录、记忆和变量记录已清空', 'success');
@@ -8619,13 +9000,72 @@ const app = createApp({
             const isCurrent = captureSceneTask();
             isTimeSkipping.value = true;
             try {
+                let systemPrompt = TIME_SKIP_SYSTEM;
+                let userContent = `【当前背景】\n${digest || '暂无历史'}\n\n【时间快进目标】\n${span}`;
+                let skipHeader = span.split('，')[0];
+                if (isLivingWorldEnabled() && livingWorldController && window.RPHubWorldTime?.planAndSimulateTimeSkip) {
+                    const scopeId = getCurrentStoryBranchScopeId();
+                    if (!livingWorldController.state.loaded || livingWorldController.state.scopeId !== scopeId) {
+                        await livingWorldController.load(scopeId);
+                    }
+                    const skipTicket = livingWorldController.nextTicket();
+                    const cfg = getLivingWorldSettings();
+                    const callers = livingWorldCallers();
+                    const ctx = getLivingWorldContextSummaries();
+                    const sim = await window.RPHubWorldTime.planAndSimulateTimeSkip({
+                        ledger: livingWorldController.state.ledger,
+                        spanText: span,
+                        runEngineStep: async ({ ledger: wLedger, atMinutes, deltaMinutes, dueThreads, dueEntities, signal }) => {
+                            const res = await window.RPHubWorldEngine.runStep({
+                                ledger: wLedger,
+                                elapsedMinutes: deltaMinutes,
+                                nowMinutes: atMinutes,
+                                precision: cfg.precision,
+                                characterSummary: ctx.characterSummary,
+                                worldBookSummary: ctx.worldBookSummary,
+                                budgetInputTokens: cfg.budgetInputTokens,
+                                budgetOutputTokens: cfg.budgetOutputTokens,
+                                callSmallModel: callers.callSmallModel,
+                                callMediumModel: callers.callMediumModel,
+                                callStrongModel: callers.callStrongModel,
+                                signal
+                            });
+                            return res?.data || {};
+                        },
+                        filterPercepts: async (stepPercepts, { ledger: wLedger }) => {
+                            if (!window.RPHubWorldPerception) return stepPercepts;
+                            const out = window.RPHubWorldPerception.filterEventsToPercepts(wLedger, stepPercepts);
+                            return out.percepts;
+                        }
+                    });
+                    if (!isCurrent() || livingWorldController.isStaleTicket(skipTicket.scopeId, skipTicket.epoch)) return;
+                    if (sim?.prompt) {
+                        systemPrompt = sim.prompt.system || systemPrompt;
+                        userContent = `【当前背景】\n${digest || '暂无历史'}\n\n${sim.prompt.user || ''}`;
+                    }
+                    if (sim?.interrupted) skipHeader = `${skipHeader}（提前中断）`;
+                    if (sim?.toClock) {
+                        const nextTurn = getLatestCompleteConversationTurn()?.turn || 0;
+                        const nextFloor = countChatFloors(chatHistory.value);
+                        let updated = livingWorldController.applyDeltas(livingWorldController.state.ledger, {
+                            clock: sim.toClock,
+                            percepts: sim.percepts || [],
+                            closedThreads: (sim.settledThreads || []).map(id => ({ id, status: 'resolved', reason: '时间流转结算' })),
+                            player: mergeLivingWorldPlayerUnread(undefined, livingWorldController.state.ledger, sim.unreadCount || 0)
+                        }, { turn: nextTurn, floor: nextFloor });
+                        updated = livingWorldController.takeSnapshot(updated, { turn: nextTurn, floor: nextFloor, messageId: '', keyNode: true });
+                        livingWorldController.state.ledger = updated;
+                        livingWorldController.state.version += 1;
+                        await livingWorldController.persist();
+                    }
+                }
                 const result = await window.RPHubSideTasks.enqueue('时间跳跃', (signal) => requestTrackedChatCompletion({
                     model,
                     messages: [
-                        { role: 'system', content: TIME_SKIP_SYSTEM },
+                        { role: 'system', content: systemPrompt },
                         {
                             role: 'user',
-                            content: `【当前背景】\n${digest || '暂无历史'}\n\n【时间快进目标】\n${span}`
+                            content: userContent
                         }
                     ],
                     temperature: 0.8,
@@ -8640,7 +9080,7 @@ const app = createApp({
                 chatHistory.value.push({
                     id: generateUUID(),
                     role: 'system',
-                    content: `⏳ **【时间流转 · ${span.split('，')[0]}】**\n\n${transitionText}`,
+                    content: `⏳ **【时间流转 · ${skipHeader}】**\n\n${transitionText}`,
                     shouldAnimate: true,
                     skipReveal: true,
                     _isTimeSkip: true
@@ -8828,6 +9268,14 @@ const app = createApp({
                     await removeClassicMemoriesForConversationTurn(snapshot, affectedTurn);
                 }
                 chatHistory.value = nextHistory;
+                if (isLivingWorldEnabled() && livingWorldController && affectedTurn) {
+                    livingWorldController.state.ledger = livingWorldController.rollbackTo(livingWorldController.state.ledger, {
+                        beforeTurn: affectedTurn,
+                        messageId: [...removedMessageIds][0] || ''
+                    });
+                    livingWorldController.state.version += 1;
+                    await livingWorldController.persist();
+                }
                 restoreSecondaryClassicMemoriesForTurnCount(
                     buildConversationTurnSnapshot(nextHistory, { includeSystem: false }).turns.length
                 );
@@ -8879,6 +9327,14 @@ const app = createApp({
                     const turnAtIndex = getConversationTurnAtIndexFromSnapshot(snapshot, index);
                     const uiTurnAtIndex = turnAtIndex;
                     removeClassicMemoriesFromTurn(turnAtIndex);
+                    if (isLivingWorldEnabled() && livingWorldController && turnAtIndex) {
+                        livingWorldController.state.ledger = livingWorldController.rollbackTo(livingWorldController.state.ledger, {
+                            beforeTurn: turnAtIndex,
+                            messageId: msg.id || ''
+                        });
+                        livingWorldController.state.version += 1;
+                        await livingWorldController.persist();
+                    }
                     const uiCleanup = pruneUiTemplateChangesFromTurn(uiTurnAtIndex);
                     // Remove timing record for the message being regenerated
                     if (msg.id) {
@@ -9063,6 +9519,9 @@ const app = createApp({
             let generationFailed = false;
             let wasCancelled = false;
             let dispatchedDirectorNote = '';
+            let latestUserIndex = -1;
+            let livingWorldPromptBlock = '';
+            let livingWorldDeliveredIds = [];
             let toolResponse = null;
             let requestTools = [];
             let pacer = null;
@@ -9080,7 +9539,7 @@ const app = createApp({
                     return (writer?.enabled && writer.model) ? writer.model : settings.model;
                 })();
                 const obfuscateInput = /gemini/i.test(String(requestModel || ''));
-                const latestUserIndex = lastUserMessageIndex.value;
+                latestUserIndex = lastUserMessageIndex.value;
                 // 世界书池里没有可检索条目时，这个工具整体不注入——否则模型会反复调用空目录。
                 const usableTools = getEnabledActiveTools().filter(tool => (
                     !isWorldInfoActiveTool(tool) || worldInfoTool.listSearchable().length > 0
@@ -9225,19 +9684,41 @@ const app = createApp({
                 if (activeToolPrompt) systemPromptParts.push(activeToolPrompt);
                 else if (activeToolDepth > 0) systemPromptParts.push('本轮工具调用已结束，请依据已有结果完成回复，不再调用工具；无法确认的信息明确说明。');
 
-                if (settings.backgroundEnabled) {
+                if (settings.backgroundEnabled && !isLivingWorldEnabled()) {
                     await markPrepStage('背景推演');
                     await backgroundReasoner.run();
+                    if (requestSignal.aborted) throw createAbortReason();
+                }
+                if (isLivingWorldEnabled()) {
+                    await markPrepStage('活世界感知');
+                    const latestUserMsg = latestUserIndex >= 0 ? chatHistory.value[latestUserIndex] : null;
+                    const curSnap = buildConversationTurnSnapshot(chatHistory.value, { includeSystem: false });
+                    livingWorldPromptBlock = await runLivingWorldPreTurn({
+                        userText: latestUserMsg?.content || '',
+                        turn: curSnap.turns.length + 1,
+                        floor: countChatFloors(chatHistory.value),
+                        messageId: latestUserMsg?.id || '',
+                        signal: requestSignal
+                    });
+                    if (livingWorldPromptBlock) {
+                        livingWorldDeliveredIds = (livingWorldController?.state?.ledger?.percepts || [])
+                            .filter(p => p && !p.delivered && (p.stage === 'perceivable' || p.stage === 'noticed' || p.stage === 'understood') && p.spoilerFree !== false)
+                            .slice(0, livingWorldContract.DEFAULT_BUDGET.maxPendingPercepts)
+                            .map(p => p.id);
+                    }
                     if (requestSignal.aborted) throw createAbortReason();
                 }
                 await markPrepStage('UI 模板状态');
                 const uiTemplateContextPrompt = buildUiTemplateContextSystemPrompt();
                 if (uiTemplateContextPrompt) systemPromptParts.push(uiTemplateContextPrompt);
 
-                // 场外：只在真有事的时候给一句「此刻发生在你眼前的事」。
-                // 没有就一个字都不加——别处发生的事不能变成旁白。
-                const sceneEventPrompt = backgroundReasoner.buildPrompt();
-                if (sceneEventPrompt) systemPromptParts.push(sceneEventPrompt);
+                // 活世界开启时只注入通过感知过滤的可感事实，并停用旧的自由文本背景报告。
+                if (livingWorldPromptBlock) {
+                    systemPromptParts.push(livingWorldPromptBlock);
+                } else if (!isLivingWorldEnabled()) {
+                    const sceneEventPrompt = backgroundReasoner.buildPrompt();
+                    if (sceneEventPrompt) systemPromptParts.push(sceneEventPrompt);
+                }
 
                 // 角色分工：场景 / 审校的结论在这里并入主笔的输入。
                 // 它们只给事实与意图，不写句子——主笔是唯一落笔的人。
@@ -9880,9 +10361,10 @@ const app = createApp({
                         }
                     }
                 }
-                if (responseResult.toolCalls.length) {
+                const responseToolCalls = Array.isArray(responseResult?.toolCalls) ? responseResult.toolCalls : [];
+                if (responseToolCalls.length) {
                     assistantMessage = ensureAssistantMessage();
-                    syncNativeActiveToolUis(assistantMessage, responseResult.toolCalls, requestToolUis, requestTools, true);
+                    syncNativeActiveToolUis(assistantMessage, responseToolCalls, requestToolUis, requestTools, true);
                     toolResponse = responseResult;
                     activeToolHandoffPending.value = true;
                 }
@@ -9973,6 +10455,24 @@ const app = createApp({
                 if (myEpoch === generationEpoch) { pendingPlayReply = null; generationResources = null; }
                 await saveChatHistoryNow();
                 if (assistantMessage?.content && !generationFailed) {
+                    if (isLivingWorldEnabled() && !wasCancelled && !toolResponse) {
+                        const snapAfter = buildConversationTurnSnapshot(chatHistory.value, { includeSystem: false });
+                        const doneTurn = snapAfter.turns.length;
+                        const doneFloor = countChatFloors(chatHistory.value);
+                        const latestUserMsg = latestUserIndex >= 0 ? chatHistory.value[latestUserIndex] : null;
+                        try {
+                            if (livingWorldPromptBlock) {
+                                markLivingWorldDelivered({ turn: doneTurn, floor: doneFloor, perceptIds: livingWorldDeliveredIds }).catch(() => {});
+                            }
+                            runLivingWorldPostTurn({
+                                userText: latestUserMsg?.content || '',
+                                assistantText: stripUiTemplateUpdateBlock(parseCot(assistantMessage.content || '').main || ''),
+                                turn: doneTurn,
+                                floor: doneFloor,
+                                messageId: assistantMessage.id || ''
+                            });
+                        } catch (_) { /* 活世界推演不影响主流程 */ }
+                    }
                     // 角色分工：场景与审校在这里预计算，结论供下一轮注入。不阻塞本次出字。
                     try { runRoleSlotPostTurn(); } catch (_) { /* 分工不影响主流程 */ }
                 }
@@ -12514,7 +13014,8 @@ const app = createApp({
                         const scopeId = getStoryBranchScopeId(char.uuid, target.id);
                         await Promise.all([
                             deleteScopedStoredValue('chat', scopeId),
-                            deleteScopedStoredValue('classic_memories', scopeId)
+                            deleteScopedStoredValue('classic_memories', scopeId),
+                            livingWorldController ? livingWorldController.deleteScope(scopeId) : Promise.resolve()
                         ]);
                         getUiTemplatesForRuntime(char).forEach(template => {
                             if (!template.runtimeByCharacter) return;
@@ -12591,6 +13092,9 @@ const app = createApp({
 
                 await setScopedStoredValue('chat', branchScopeId, cloneForStorage(sourceChatHistory), { clone: false });
                 await setScopedStoredValue('classic_memories', branchScopeId, cloneForStorage(branchClassicMemories), { clone: false });
+                if (livingWorldController) {
+                    await livingWorldController.forkScope(parentScopeId, branchScopeId, forkFromMessage ? { uptoTurn: forkTurn } : null);
+                }
 
                 getUiTemplatesForRuntime(char).forEach(template => {
                     if (!template.runtimeByCharacter || typeof template.runtimeByCharacter !== 'object') {
@@ -14230,6 +14734,7 @@ const app = createApp({
             toggleNavigation, closeNavigation,
             FATE_ROLL_TIERS, FATE_FUN_EFFECTS, enabledFateFunEffects, setFateFunEffectEnabled,
             showFunPanel, backgroundState: backgroundReasoner.state, backgroundModels, backgroundModelsLoading, backgroundModelsError, fetchBackgroundModels, runBackgroundNow, rollDiceValue,
+            livingWorldSettingsHost, livingWorldState: livingWorldController ? livingWorldController.state : null,
             fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage, canRetryMessage, lastSelfMessageIndex,

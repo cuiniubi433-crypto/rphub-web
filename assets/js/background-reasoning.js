@@ -53,6 +53,7 @@
             const config = getConfig() || {};
             return {
                 enabled: !!config.enabled,
+                suppressed: config.suppressed === true,
                 apiUrl: text(config.apiUrl).trim(),
                 apiKey: text(config.apiKey).trim(),
                 model: text(config.model).trim(),
@@ -182,7 +183,7 @@
             const epoch = version;
             if (!await ensureLoaded(scope) || epoch !== version || scopeNow() !== scope) return null;
             const config = configNow();
-            if (!config.enabled) { stop('disabled'); notify(); return null; }
+            if (!config.enabled || config.suppressed) { stop(config.suppressed ? 'living_world' : 'disabled'); notify(); return null; }
             if (!config.apiUrl || !config.model) {
                 stop('settings');
                 state.error = '请为后台推演单独配置 API 地址和模型。';
@@ -276,6 +277,7 @@
         };
         const buildPrompt = () => {
             if (!bound || scopeNow() !== state.scopeId || !configNow().enabled || !state.output) return '';
+            if (typeof configNow().suppressed === 'function' ? configNow().suppressed() : configNow().suppressed) return '';
             const head = `<background_world_context>\n${RULES}\n【已保存的后台世界报告】\n`;
             const tail = '\n</background_world_context>';
             // 转义防止报告自行闭合上下文；按转义后的大小限长，整个注入片段不超过预算。
