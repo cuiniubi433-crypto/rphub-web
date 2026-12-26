@@ -567,6 +567,10 @@
 
     const CN_NUM_PATTERN = '[0-9]+(?:\\.[0-9]+)?|[零〇一二两三四五六七八九十百千万点]+(?:个)?半|半|[零〇一二两三四五六七八九十百千万点]+';
 
+    const finiteMinutes = (v) => (v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)))
+        ? Math.trunc(Number(v))
+        : null;
+
     const parseClockTargetMinutes = (rawPeriod, rawHour, rawMinute, currentClock) => {
         let hour = parseCnNumber(rawHour);
         if (hour === null) return null;
@@ -585,14 +589,12 @@
         // 早上/上午/清晨 保持原值（若 12 点早上按 12）
         hour = Math.max(0, Math.min(23, Math.trunc(hour)));
         const safeMin = Math.max(0, Math.min(59, Math.trunc(minute)));
-        const dayOffset = (currentClock && Number.isFinite(Number(currentClock.storyMinutes)))
-            ? Math.floor(Number(currentClock.storyMinutes) / 1440) * 1440
-            : 0;
+        const nowMin = finiteMinutes(currentClock?.storyMinutes);
+        const dayOffset = nowMin !== null ? Math.floor(nowMin / 1440) * 1440 : 0;
         let targetMinutes = dayOffset + hour * 60 + safeMin;
 
         let deltaMinutes = null;
-        if (currentClock && Number.isFinite(Number(currentClock.storyMinutes))) {
-            const nowMin = Math.trunc(Number(currentClock.storyMinutes));
+        if (nowMin !== null) {
             if (targetMinutes <= nowMin) {
                 targetMinutes += 1440; // 若已过目标钟点，则指向次日
             }
@@ -653,8 +655,9 @@
                     minutes = parsed.deltaMinutes;
                 }
             }
-            if (minutes !== null && targetMinutes === null && currentClock && Number.isFinite(Number(currentClock.storyMinutes))) {
-                targetMinutes = Math.trunc(Number(currentClock.storyMinutes)) + minutes;
+            const nowMin = finiteMinutes(currentClock?.storyMinutes);
+            if (minutes !== null && targetMinutes === null && nowMin !== null) {
+                targetMinutes = nowMin + minutes;
             }
             const label = str(authorDirective || dur?.matched || '强制时间跳跃', 80);
             return {
@@ -717,9 +720,8 @@
         // 4) 明确持续时长 / 短动作时长（如“盯着她看了整整一分钟”“等了一个小时”“打游戏一下午”）
         const dur = parseDurationMinutes(textToScan);
         if (dur) {
-            const targetMinutes = (currentClock && Number.isFinite(Number(currentClock.storyMinutes)))
-                ? Math.trunc(Number(currentClock.storyMinutes)) + dur.minutes
-                : null;
+            const nowMin = finiteMinutes(currentClock?.storyMinutes);
+            const targetMinutes = nowMin !== null ? nowMin + dur.minutes : null;
             return {
                 mode: 'natural',
                 minutes: dur.minutes,
@@ -741,7 +743,8 @@
         if (!clock || typeof clock !== 'object') return '未知';
         const parts = [];
         if (clock.label) parts.push(clock.label);
-        if (Number.isFinite(Number(clock.storyMinutes))) parts.push(`storyMinutes=${Math.trunc(Number(clock.storyMinutes))}`);
+        const nowMin = finiteMinutes(clock.storyMinutes);
+        if (nowMin !== null) parts.push(`storyMinutes=${nowMin}`);
         if (clock.partOfDay) parts.push(clock.partOfDay);
         if (clock.granularity) parts.push(`粒度=${clock.granularity}`);
         return parts.length ? parts.join(' | ') : '模糊时间';
@@ -832,13 +835,14 @@
         assistantText = '',
         currentClock = null,
         messageId = '',
-        turn = 0
+        turn = 0,
+        allowAuthorOverride = true
     } = {}) => {
         const rawUser = String(userText ?? '');
         const rawAssistant = String(assistantText ?? '');
 
         // 作者指令只从真实用户输入（且剔除引号包裹对白）解析，绝不读 assistantText
-        const authorOverride = extractAuthorOverride(rawUser);
+        const authorOverride = allowAuthorOverride === false ? null : extractAuthorOverride(rawUser);
 
         // 其余规则也剔除对白引号后再解析作者标签影响；
         // 对普通行为/断言/愿望，剥离引号后能避免 NPC 说话误导；若原文整段只有引号，仍保留 fallback 供 claims/wishes 判断
@@ -948,6 +952,10 @@
                 targetMinutes: r.timeIntent.targetMinutes !== null ? r.timeIntent.targetMinutes : m.timeIntent.targetMinutes,
                 untilCondition: r.timeIntent.untilCondition || m.timeIntent.untilCondition
             };
+        }
+        // 小模型不得伪造作者强跳；禁用作者指令时也一律降级为 natural。
+        if (timeIntent && timeIntent.mode === 'forced' && !(allowAuthorOverride !== false && authorOverride?.forceSkip)) {
+            timeIntent = { ...timeIntent, mode: 'natural', interruptible: true };
         }
 
         return validateExtractorOutput({
@@ -1063,7 +1071,7 @@
     } = {}) => {
         let ruleResult;
         try {
-            ruleResult = extractByRules({ userText, assistantText, currentClock, messageId, turn });
+            ruleResult = extractByRules({ userText, assistantText, currentClock, messageId, turn, allowAuthorOverride: allowAuthorOverride !== false });
         } catch (err) {
             const empty = validateExtractorOutput({});
             return makeResult(true, empty, '', {
@@ -1168,8 +1176,10 @@
         const ti = data.timeIntent;
         if (ti && typeof ti === 'object') {
             if (ti.mode === 'forced' || ti.mode === 'conditional') return true;
-            if (Number.isFinite(Number(ti.minutes)) && Number(ti.minutes) >= 30) return true;
-            if (ti.targetMinutes !== null && ti.targetMinutes !== undefined && Number.isFinite(Number(ti.targetMinutes)) && ti.minutes === null) {
+            const mins = finiteMinutes(ti.minutes);
+            const target = finiteMinutes(ti.targetMinutes);
+            if (mins !== null && mins >= 30) return true;
+            if (target !== null && mins === null) {
                 return true;
             }
         }

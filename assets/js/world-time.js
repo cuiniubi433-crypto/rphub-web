@@ -10,10 +10,13 @@
     if (!contract && root && typeof root === 'object' && root.RPHubWorldContract) {
         contract = root.RPHubWorldContract;
     }
-    const api = factory(contract);
+    const api = factory(contract, () => ({
+        ledgerApi: root.RPHubWorldLedger || (typeof module === 'object' && module.exports && require('./world-ledger.js')),
+        perception: root.RPHubWorldPerception || (typeof module === 'object' && module.exports && require('./world-perception.js'))
+    }));
     if (typeof module === 'object' && module.exports) module.exports = api;
     if (root && typeof root === 'object') root.RPHubWorldTime = api;
-})(typeof window !== 'undefined' ? window : globalThis, function (Contract) {
+})(typeof window !== 'undefined' ? window : globalThis, function (Contract, getModules) {
     'use strict';
 
     const MINUTES_PER_HOUR = 60;
@@ -81,7 +84,7 @@
     };
 
     const makeEmptyClock = (overrides = {}) => {
-        const hasRawMinutes = overrides.storyMinutes !== null && overrides.storyMinutes !== undefined && overrides.storyMinutes !== '' && Number.isFinite(Number(overrides.storyMinutes));
+        const hasRawMinutes = isMinute(overrides.storyMinutes) && !(overrides.calendarMode === 'fuzzy' && (!overrides.granularity || overrides.granularity === 'fuzzy'));
         if (Contract && typeof Contract.createEmptyClock === 'function') {
             const c = Contract.createEmptyClock(overrides);
             // 修正契约中 Number(null) === 0 的行为：当入参未给出数值时间时保持 null（避免给模糊历法捏造 0 分钟）
@@ -103,6 +106,7 @@
         };
     };
 
+    const isMinute = value => (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number.isFinite(Number(value)) && Number(value) >= 0;
     const normalizeClockSafe = (clock) => makeEmptyClock(clock && typeof clock === 'object' ? clock : {});
 
     // ---- 中文数字解析 ----
@@ -272,7 +276,7 @@
     ];
 
     const extractExplicitDuration = (text) => {
-        const s = String(text || '');
+        const s = String(text || '').replace(/([\d一二两三四五六七八九十]+)个半(小时|钟头)/g, '$1小时30分钟');
         if (!s) return null;
 
         // 特例：半小时 / 半个钟头 / 一刻钟 / 一炷香 / 一盏茶
@@ -346,7 +350,7 @@
         if (secMatch) {
             const sec = parseNumericToken(secMatch[1]);
             if (Number.isFinite(sec) && sec > 0) {
-                const mins = sec >= 30 ? 1 : 0;
+                const mins = Math.min(MAX_SKIP_MINUTES, Math.round(sec / 60));
                 return { minutes: mins, granularity: 'minute', label: secMatch[0].trim(), scale: 'minutes', confidence: 0.9 };
             }
         }
@@ -355,7 +359,13 @@
     };
 
     const estimateActionMinutes = (text, currentClock) => {
-        const s = str(text, 600);
+        // 引语、日期、约定和回忆里的数字不是本回合已经过去的时间。
+        const s = str(text, 600)
+            .replace(/“[^”]*”|「[^」]*」|"[^"\n]*"/g, ' ')
+            .replace(/(?:\d{4}|[〇零一二三四五六七八九]{4})年|[\d一二三四五六七八九十]+月(?:[\d一二三四五六七八九十廿]+[日号])?|第[\d一二三四五六七八九十]+[天日周年]|[\d一二三四五六七八九十]+点[\d一二三四五六七八九十]+分?|十分(?!钟)/g, ' ')
+            .split(/[，,。！？!?；;\n]/)
+            .filter(part => !/(?:打算|计划|准备|想要|将要|约好|明天|下周|还要|还需|还剩|需要|记得|回忆|曾经|没有|并未|不要|没去|不去|别去)|(?:分钟?|小时|天|周|个月|年)(?:以?前|后(?:再|要|会|见|来|去|到))/.test(part))
+            .join(' ');
         const clock = normalizeClockSafe(currentClock);
         if (!s) {
             return { minutes: 0, granularity: clock.calendarMode === 'fuzzy' ? 'fuzzy' : clock.granularity, confidence: 0.5, label: '无明显耗时', explicit: false };
@@ -441,7 +451,12 @@
         const baseMinutes = (clock.storyMinutes !== null && clock.storyMinutes !== undefined && Number.isFinite(Number(clock.storyMinutes))) ? Number(clock.storyMinutes) : null;
 
         const isAuthorForced = /【\s*时间跳跃\s*】|^\s*\[(?:作者|时间跳跃|skip)\]|直接跳到|强制跳|硬跳|跳过不中断/.test(raw);
-        const isConditional = !isAuthorForced && /(直到|等到|直至|一直到|等有人|等她来|等他来|等消息|等通知|等电话)/.test(raw);
+        const clockHour = parseClockHour(raw);
+        const isTomorrow = /次日|明天|翌日|第二天/.test(raw);
+        const isTonightLate = /夜深人静|当天深夜|今夜|今天深夜|深夜|午夜|半夜/.test(raw);
+        const isDawn = /清晨|拂晓|天亮|破晓|黎明|一早|早晨/.test(raw);
+        const absolute = clockHour || isTomorrow || isTonightLate || isDawn || /午后|下午|傍晚|黄昏|中午|晚上|上午/.test(raw);
+        const isConditional = !isAuthorForced && !absolute && /(直到|等到|直至|一直到|等有人|等她来|等他来|等消息|等通知|等电话)/.test(raw);
         const mode = isAuthorForced ? 'forced' : (isConditional ? 'conditional' : 'natural');
         const interruptible = mode !== 'forced';
 
@@ -476,25 +491,21 @@
         }
 
         // 绝对/相对日期+时刻：如「睡到晚上八点」「跳到次日清晨」「等到 20:00」
-        const isTomorrow = /次日|明天|翌日|第二天/.test(raw);
-        const isTonightLate = /当天深夜|今夜|今天深夜|深夜|午夜|半夜/.test(raw);
-        const isDawn = /清晨|拂晓|天亮|破晓|黎明|一早|早晨/.test(raw);
-        const clockHour = parseClockHour(raw);
+        const explicit = extractExplicitDuration(raw.split(/[，,。]/)[0]);
+        if (absolute && baseMinutes === null && (clockHour || !explicit)) {
+            return { mode, deltaMinutes: null, targetMinutes: null, label: raw, interruptible, untilCondition: '', scale: 'unknown', needsAnchor: true };
+        }
 
-        if (clockHour && /到|至|醒|睡到|等到|跳到|[:：]/.test(raw)) {
-            const dayStart = baseMinutes !== null ? Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY : 0;
-            const currentMinuteOfDay = baseMinutes !== null ? (baseMinutes % MINUTES_PER_DAY) : 0;
+        if (clockHour) {
+            const dayStart = Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY;
+            const currentMinuteOfDay = baseMinutes % MINUTES_PER_DAY;
             const wantedMinuteOfDay = clockHour.hour * 60 + clockHour.minute;
             let dayOffset = isTomorrow ? 1 : 0;
-            if (baseMinutes !== null && dayOffset === 0 && wantedMinuteOfDay <= currentMinuteOfDay) {
+            if (dayOffset === 0 && wantedMinuteOfDay <= currentMinuteOfDay) {
                 dayOffset = 1;
             }
-            const targetMinutes = baseMinutes !== null
-                ? dayStart + dayOffset * MINUTES_PER_DAY + wantedMinuteOfDay
-                : null;
-            const deltaMinutes = baseMinutes !== null
-                ? Math.max(0, targetMinutes - baseMinutes)
-                : Math.max(0, wantedMinuteOfDay);
+            const targetMinutes = dayStart + dayOffset * MINUTES_PER_DAY + wantedMinuteOfDay;
+            const deltaMinutes = targetMinutes - baseMinutes;
             return {
                 mode,
                 deltaMinutes,
@@ -507,7 +518,6 @@
         }
 
         // 语义时段 preset：当天深夜 / 次日清晨 / 几个小时后 / 三天后 / 一周后 / 两个月后
-        const explicit = extractExplicitDuration(raw);
         if (explicit) {
             const deltaMinutes = explicit.minutes;
             return {
@@ -521,102 +531,14 @@
             };
         }
 
-        if (isTomorrow && isDawn) {
-            let deltaMinutes = 480;
-            let targetMinutes = null;
-            if (baseMinutes !== null) {
-                const dayStart = Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY;
-                targetMinutes = dayStart + MINUTES_PER_DAY + 6 * 60; // 次日 06:00
-                deltaMinutes = Math.max(60, targetMinutes - baseMinutes);
-            }
-            return {
-                mode,
-                deltaMinutes,
-                targetMinutes,
-                label: str(raw, 80) || '次日清晨',
-                interruptible,
-                untilCondition: '',
-                scale: inferScale(deltaMinutes)
-            };
-        }
-
-        if (isTonightLate) {
-            let deltaMinutes = 240;
-            let targetMinutes = null;
-            if (baseMinutes !== null) {
-                const dayStart = Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY;
-                const candidate = dayStart + 23 * 60; // 23:00
-                targetMinutes = candidate > baseMinutes ? candidate : dayStart + MINUTES_PER_DAY + 23 * 60;
-                deltaMinutes = Math.max(30, targetMinutes - baseMinutes);
-            }
-            return {
-                mode,
-                deltaMinutes,
-                targetMinutes,
-                label: str(raw, 80) || '当天深夜',
-                interruptible,
-                untilCondition: '',
-                scale: inferScale(deltaMinutes)
-            };
-        }
-
-        if (isTomorrow) {
-            let deltaMinutes = MINUTES_PER_DAY;
-            let targetMinutes = null;
-            if (baseMinutes !== null) {
-                const dayStart = Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY;
-                targetMinutes = dayStart + MINUTES_PER_DAY + 8 * 60;
-                deltaMinutes = Math.max(60, targetMinutes - baseMinutes);
-            }
-            return {
-                mode,
-                deltaMinutes,
-                targetMinutes,
-                label: str(raw, 80) || '次日',
-                interruptible,
-                untilCondition: '',
-                scale: inferScale(deltaMinutes)
-            };
-        }
-
-        if (/午后|下午/.test(raw)) {
-            let deltaMinutes = 180;
-            let targetMinutes = null;
-            if (baseMinutes !== null) {
-                const dayStart = Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY;
-                const candidate = dayStart + 14 * 60;
-                targetMinutes = candidate > baseMinutes ? candidate : dayStart + MINUTES_PER_DAY + 14 * 60;
-                deltaMinutes = Math.max(30, targetMinutes - baseMinutes);
-            }
-            return {
-                mode,
-                deltaMinutes,
-                targetMinutes,
-                label: str(raw, 80) || '下午',
-                interruptible,
-                untilCondition: '',
-                scale: inferScale(deltaMinutes)
-            };
-        }
-
-        if (/傍晚|黄昏/.test(raw)) {
-            let deltaMinutes = 180;
-            let targetMinutes = null;
-            if (baseMinutes !== null) {
-                const dayStart = Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY;
-                const candidate = dayStart + 18 * 60;
-                targetMinutes = candidate > baseMinutes ? candidate : dayStart + MINUTES_PER_DAY + 18 * 60;
-                deltaMinutes = Math.max(30, targetMinutes - baseMinutes);
-            }
-            return {
-                mode,
-                deltaMinutes,
-                targetMinutes,
-                label: str(raw, 80) || '黄昏',
-                interruptible,
-                untilCondition: '',
-                scale: inferScale(deltaMinutes)
-            };
+        if (absolute) {
+            const hour = /午夜|半夜/.test(raw) ? 0 : isTonightLate ? 23 : isDawn ? 6
+                : /中午/.test(raw) ? 12 : /午后|下午/.test(raw) ? 14 : /傍晚|黄昏/.test(raw) ? 18
+                : /晚上/.test(raw) ? 20 : 8;
+            let targetMinutes = Math.floor(baseMinutes / MINUTES_PER_DAY) * MINUTES_PER_DAY + hour * 60;
+            if (isTomorrow || targetMinutes <= baseMinutes) targetMinutes += MINUTES_PER_DAY;
+            const deltaMinutes = targetMinutes - baseMinutes;
+            return { mode, deltaMinutes, targetMinutes, label: str(raw, 80), interruptible, untilCondition: '', scale: inferScale(deltaMinutes) };
         }
 
         // 泛化回退：「几个小时后」「一段时间后」等
@@ -657,17 +579,7 @@
             };
         }
 
-        // 无法精确解析的长文本描述：保守推进 120 分钟（2 小时），避免盲跳数天
-        const fallbackDelta = 120;
-        return {
-            mode,
-            deltaMinutes: fallbackDelta,
-            targetMinutes: baseMinutes !== null ? baseMinutes + fallbackDelta : null,
-            label: str(raw, 80),
-            interruptible,
-            untilCondition: '',
-            scale: inferScale(fallbackDelta)
-        };
+        return { mode, deltaMinutes: null, targetMinutes: null, label: raw, interruptible, untilCondition: '', scale: 'unknown' };
     };
 
     // ---- 3. 格式化故事时间（尊重历法与精度）----
@@ -709,7 +621,7 @@
                 return `${prefix}第${dayNum || 1}天 ${pad2(h)}:00`;
             }
             if (dayNum > 0 && partLabel) return `${prefix}第${dayNum}天 · ${partLabel}`;
-            return c.label || `${prefix}第${dayNum || 1}天`;
+            return c.label || (dayNum ? `${prefix}第${dayNum}天` : `${prefix}时间未定`);
         }
 
         // 现代历法
@@ -754,36 +666,13 @@
 
         const next = Object.assign({}, base);
 
-        if (base.calendarMode === 'fuzzy' || !Number.isFinite(base.storyMinutes)) {
-            // 保持模糊：模糊历法且粒度为 fuzzy 时，绝不硬套公历分钟（即使旧数据里残留 storyMinutes=0）
-            if (base.calendarMode === 'fuzzy') {
-                const keepFuzzyUnresolved = base.granularity === 'fuzzy' || base.storyMinutes === null;
-                next.storyMinutes = keepFuzzyUnresolved ? null : base.storyMinutes + safeDelta;
-                const dayDelta = Math.floor(safeDelta / MINUTES_PER_DAY);
-                if (dayDelta > 0) {
-                    next.dayIndex = Math.max(1, base.dayIndex || 1) + dayDelta;
-                } else if (base.dayIndex === 0 && safeDelta > 0) {
-                    next.dayIndex = 1;
-                }
-                if (safeDelta >= 60 || dayDelta > 0) {
-                    next.partOfDay = advancePartOfDay(base.partOfDay || 'morning', safeDelta);
-                }
-                if (m.granularity) next.granularity = oneOf(m.granularity, FALLBACK_GRANULARITIES, base.granularity);
-                if (m.label) next.label = str(m.label, 80);
-                else next.label = formatStoryTime(next);
-            } else {
-                // 非模糊但尚无 storyMinutes（例如刚初始化的古代/自定义历法）
-                const dayDelta = Math.floor(safeDelta / MINUTES_PER_DAY);
-                next.dayIndex = Math.max(1, base.dayIndex || 1) + dayDelta;
-                if (base.weekday !== null && dayDelta > 0) {
-                    next.weekday = (base.weekday + dayDelta) % 7;
-                }
-                if (safeDelta >= 60 || dayDelta > 0) {
-                    next.partOfDay = advancePartOfDay(base.partOfDay || 'morning', safeDelta);
-                }
-                if (m.label) next.label = str(m.label, 80);
-                else next.label = formatStoryTime(next);
-            }
+        if (!Number.isFinite(base.storyMinutes)) {
+            // 时间锚未知时保留已有精度，不凭空指定第一天或上午。
+            const days = Math.floor(safeDelta / MINUTES_PER_DAY);
+            if (base.dayIndex > 0) next.dayIndex += days;
+            if (base.weekday !== null) next.weekday = (base.weekday + days) % 7;
+            if (base.partOfDay && safeDelta >= 60) next.partOfDay = advancePartOfDay(base.partOfDay, safeDelta);
+            if (m.label) next.label = str(m.label, 80);
         } else {
             const oldDay = Math.floor(base.storyMinutes / MINUTES_PER_DAY);
             const newMinutes = base.storyMinutes + safeDelta;
@@ -834,13 +723,14 @@
     const ACTIVE_THREAD_STATUSES = new Set(['pending', 'in_progress', 'waiting']);
 
     const collectCheckpointMinutes = (ledger, startMinutes, endMinutes) => {
+        if (!isMinute(startMinutes) || !isMinute(endMinutes)) return [];
         const start = Number(startMinutes);
         const end = Number(endMinutes);
         if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return [];
 
         const scoreByMinute = new Map();
         const addCandidate = (at, weight) => {
-            if (!Number.isFinite(Number(at))) return;
+            if (!isMinute(at)) return;
             const t = Math.trunc(Number(at));
             if (t < start || t > end) return;
             const prev = scoreByMinute.get(t);
@@ -863,6 +753,7 @@
             if (!ent || typeof ent !== 'object') continue;
             const priority = clampInt(ent.priority, 1, 5, 3);
             addCandidate(ent.nextCheckAt, priority);
+            addCandidate(ent.deadline, priority);
         }
 
         const entries = Array.from(scoreByMinute.entries()).map(([minute, score]) => ({ minute, score }));
@@ -888,7 +779,7 @@
         const entities = ledger && ledger.entities && typeof ledger.entities === 'object' ? Object.values(ledger.entities) : [];
         for (const ent of entities) {
             if (!ent || typeof ent !== 'object') continue;
-            if (ent.nextCheckAt === minute) dueEntities.push(ent);
+            if (ent.nextCheckAt === minute || ent.deadline === minute) dueEntities.push(ent);
         }
         return { dueThreads, dueEntities };
     };
@@ -907,10 +798,13 @@
 
     const isPerceivableItem = (p) => {
         if (!p || typeof p !== 'object') return false;
-        if (p.perceivable === false) return false;
-        if (p.stage === 'occurred' || p.stage === 'generated') return false;
-        return true;
+        return !p.delivered && p.perceivable !== false && p.spoilerFree !== false &&
+            !/^(hidden|private|secret|internal)$/i.test(p.visibility || '') &&
+            ['perceivable', 'noticed', 'understood'].includes(p.stage) && Boolean(str(p.text));
     };
+
+    const publicText = item => typeof item === 'string' ? item
+        : isPerceivableItem(item) ? item.text : '';
 
     const isDigitalUnread = (p) => {
         if (!p || typeof p !== 'object') return false;
@@ -929,10 +823,10 @@
         const fromLabel = fromClock ? formatStoryTime(fromClock) : '上一刻';
         const toLabel = toClock ? formatStoryTime(toClock) : '当前时刻';
         const traceLines = (Array.isArray(traces) ? traces : [])
-            .map(t => str(typeof t === 'string' ? t : (t?.text || t?.summary || ''), 160))
+            .map(t => str(publicText(t), 160))
             .filter(Boolean);
         const perceptLines = (Array.isArray(percepts) ? percepts : [])
-            .map(p => str(typeof p === 'string' ? p : (p?.text || ''), 120))
+            .map(p => str(publicText(p), 120))
             .filter(Boolean);
 
         const system = [
@@ -961,211 +855,140 @@
         };
     };
 
+    const array = value => Array.isArray(value) ? value : [];
+    const closed = status => ['resolved', 'expired', 'abandoned'].includes(status);
+
+    // 引擎按 <= now 判断到期。只消费本次已处理且未被改期的闹钟，不能把未完事务改成已完成。
+    function consumeDueTimers(before, next, at) {
+        for (const [type, keys] of [['threads', ['dueAt', 'nextActionAt']], ['entities', ['nextCheckAt', 'deadline']]]) {
+            for (const [id, item] of Object.entries(next[type])) {
+                if (closed(item.status)) continue;
+                for (const key of keys) {
+                    if (!isMinute(item[key]) || item[key] > at || item[key] !== before[type]?.[id]?.[key]) continue;
+                    item[key] = null;
+                    if (type === 'threads') item.lastActionAt = at;
+                }
+            }
+        }
+    }
+
+    // 每个节点只向私有副本提交一次。到期不等于完成；状态与原因由引擎决定。
+    function commitStep(ledger, data, events, percepts, unread, meta, ledgerApi, perception) {
+        const deltas = { worldEvents: events, percepts, nextChecks: data.nextChecks,
+            newThreads: [...array(data.newThreads)], closedThreads: [...array(data.closedThreads)],
+            spaceUpdates: [], entityUpdates: [] };
+        for (const change of array(data.stateChanges)) {
+            const { id, patch, kind } = change || {};
+            if (!patch || typeof patch !== 'object' || Array.isArray(patch)) continue;
+            if (kind === 'player') deltas.player = { ...deltas.player, ...patch };
+            else if (id && kind === 'space') deltas.spaceUpdates.push({ ...patch, id });
+            else if (id && kind === 'entity') deltas.entityUpdates.push({ ...patch, id });
+            else if (id && kind === 'thread') {
+                deltas.newThreads.push({ ...patch, id });
+                if (closed(patch.status)) deltas.closedThreads.unshift({ id, status: patch.status, reason: patch.resolvedReason || patch.reason });
+            }
+        }
+        if (unread) {
+            const devices = deltas.player?.devices || {};
+            const unreadCount = (ledger.player?.devices?.phone?.unreadCount || 0) + unread;
+            deltas.player = { ...deltas.player, devices: { ...devices, phone: { ...devices.phone, unreadCount } } };
+        }
+        let next = ledgerApi.applyDeltas(ledger, deltas, meta);
+        for (const ev of events) for (const kt of array(ev.knowledgeTransfers)) {
+            if (!kt?.entityId || kt.entityId === 'player' || !(kt.fact || kt.factText)) continue;
+            next = perception?.applyKnowledgeTransfer?.(next, { entityId: kt.entityId, factText: kt.fact || kt.factText,
+                source: kt.source, sourceEntityId: kt.sourceEntityId || ev.sourceId || '', messageId: meta.messageId,
+                turn: meta.turn, asBelief: kt.asBelief === true || kt.source === 'inferred' })?.ledger || next;
+        }
+        return next;
+    }
+
     const planAndSimulateTimeSkip = async ({
-        ledger,
-        spanText = '',
-        mode,
-        runEngineStep,
-        filterPercepts,
-        callSummaryModel,
-        signal
+        ledger, spanText = '', mode, runEngineStep, filterPercepts, callSummaryModel, signal, meta = {}
     } = {}) => {
-        const workingLedger = deepClone(ledger && typeof ledger === 'object' ? ledger : { clock: makeEmptyClock(), entities: {}, threads: {}, percepts: [] });
+        const { ledgerApi, perception } = getModules();
+        let workingLedger = deepClone(ledger || { clock: makeEmptyClock(), entities: {}, threads: {}, percepts: [] });
         const fromClock = normalizeClockSafe(workingLedger.clock);
         const parsed = parseTimeSkipRequest(spanText, fromClock);
+        if (parsed.needsAnchor) throw new Error('请先设置故事时间锚点');
+        if (!(parsed.deltaMinutes > 0)) throw new Error('请指定有效的跳跃时长或目标时间');
         const effectiveMode = oneOf(mode, FALLBACK_TIME_SKIP_MODES, parsed.mode);
-        const deltaMinutes = Math.max(0, parsed.deltaMinutes);
-        const scale = selectSettlementScale(deltaMinutes);
-
-        const hasExactStart = Number.isFinite(fromClock.storyMinutes);
-        const startMinutes = hasExactStart ? fromClock.storyMinutes : 0;
-        const endMinutes = hasExactStart
-            ? (parsed.targetMinutes !== null ? Math.max(startMinutes, parsed.targetMinutes) : startMinutes + deltaMinutes)
-            : startMinutes + deltaMinutes;
-
-        const checkpoints = collectCheckpointMinutes(workingLedger, startMinutes, endMinutes);
-        const traces = [];
-        const collectedPercepts = [];
-        const settledThreads = [];
-        const remainingCheckpoints = [];
-        let unreadCount = 0;
-        let interrupted = false;
-        let stoppedAtMinutes = endMinutes;
-        let wakeReason = '';
-        let reason = '';
-        let summary = '';
-
+        const scale = selectSettlementScale(parsed.deltaMinutes);
+        const startMinutes = fromClock.storyMinutes;
+        const hasExactStart = Number.isFinite(startMinutes);
+        const endMinutes = parsed.targetMinutes;
+        const checkpoints = [], traces = [], collectedPercepts = [], settledThreads = [];
+        const seen = new Set(array(workingLedger.eventsLog).map(ev => ev.id).filter(Boolean));
+        let remainingCheckpoints = [];
+        let unreadCount = 0, interrupted = false, stoppedAtMinutes = endMinutes;
+        let wakeReason = '', reason = '', summary = '';
         const abortIfNeeded = () => {
-            if (signal && signal.aborted) {
-                const err = new Error('时间跳跃已取消');
-                err.name = 'AbortError';
-                throw err;
-            }
+            if (signal?.aborted) throw Object.assign(new Error('时间跳跃已取消'), { name: 'AbortError' });
         };
-
-        const stepAtCheckpoint = async (cpMinute, prevMinute) => {
-            abortIfNeeded();
-            const stepDelta = Math.max(0, cpMinute - prevMinute);
-            const stepClock = hasExactStart
-                ? Object.assign({}, advanceClock(fromClock, cpMinute - startMinutes))
-                : advanceClock(workingLedger.clock, stepDelta);
-            const { dueThreads, dueEntities } = getDueItemsAt(workingLedger, cpMinute);
-
-            let stepPercepts = [];
-            let stepTraces = [];
-
-            if (typeof runEngineStep === 'function') {
-                const stepResult = await runEngineStep({
-                    ledger: workingLedger,
-                    atMinutes: cpMinute,
-                    deltaMinutes: stepDelta,
-                    clock: stepClock,
-                    dueThreads,
-                    dueEntities,
-                    mode: effectiveMode,
-                    scale,
-                    signal
-                });
-
-                const rawEvents = Array.isArray(stepResult?.events)
-                    ? stepResult.events
-                    : (Array.isArray(stepResult?.worldEvents) ? stepResult.worldEvents : []);
-                const rawPercepts = Array.isArray(stepResult?.percepts)
-                    ? stepResult.percepts
-                    : rawEvents.map(ev => ({
-                        id: ev.id || '',
-                        at: Number.isFinite(Number(ev.at)) ? Math.trunc(Number(ev.at)) : cpMinute,
-                        channel: ev.channel || 'physical',
-                        stage: ev.stage || 'arrived',
-                        sourceId: ev.sourceId || '',
-                        threadId: ev.threadId || '',
-                        locationId: ev.locationId || '',
-                        text: ev.perceptText || ev.text || '',
-                        intensity: ev.intensity ?? 2,
-                        canWake: ev.canWake === true,
-                        spoilerFree: ev.spoilerFree !== false
-                    })).filter(p => p.text);
-
-                const rawTraces = Array.isArray(stepResult?.traces)
-                    ? stepResult.traces
-                    : rawEvents.map(ev => ({
-                        at: Number.isFinite(Number(ev.at)) ? Math.trunc(Number(ev.at)) : cpMinute,
-                        text: ev.traceText || ev.text || ev.perceptText || '',
-                        threadId: ev.threadId || '',
-                        sourceId: ev.sourceId || '',
-                        channel: ev.channel || ''
-                    })).filter(t => t.text);
-
-                stepPercepts = rawPercepts;
-                stepTraces = rawTraces;
-
-                if (Array.isArray(stepResult?.closedThreads)) {
-                    for (const ct of stepResult.closedThreads) {
-                        const tid = typeof ct === 'string' ? ct : ct?.id;
-                        if (tid && !settledThreads.includes(tid)) settledThreads.push(tid);
-                        if (tid && workingLedger.threads && workingLedger.threads[tid]) {
-                            workingLedger.threads[tid].status = (typeof ct === 'object' && ct?.status) ? ct.status : 'resolved';
-                            if (typeof ct === 'object' && ct?.reason) workingLedger.threads[tid].resolvedReason = str(ct.reason, 120);
-                        }
-                    }
-                }
-            } else {
-                // 无注入回调：纯 JS 收集到期事务与检查点，不编造事件
-                for (const thr of dueThreads) {
-                    stepTraces.push({
-                        at: cpMinute,
-                        text: thr.title || thr.goal || thr.id,
-                        threadId: thr.id,
-                        sourceId: thr.ownerId || '',
-                        channel: 'trace'
-                    });
-                    if (thr.dueAt === cpMinute && !settledThreads.includes(thr.id)) {
-                        settledThreads.push(thr.id);
-                    }
-                }
-                for (const ent of dueEntities) {
-                    stepTraces.push({
-                        at: cpMinute,
-                        text: `${ent.name || ent.id} 到达检查节点`,
-                        threadId: '',
-                        sourceId: ent.id,
-                        channel: 'trace'
-                    });
-                }
-            }
-
-            if (typeof filterPercepts === 'function') {
-                const filtered = await filterPercepts(stepPercepts, {
-                    ledger: workingLedger,
-                    atMinutes: cpMinute,
-                    clock: stepClock,
-                    mode: effectiveMode,
-                    signal
-                });
-                stepPercepts = Array.isArray(filtered) ? filtered : [];
-            }
-
-            for (const tr of stepTraces) traces.push(tr);
-            for (const thr of dueThreads) {
-                if (thr.dueAt === cpMinute && !settledThreads.includes(thr.id)) {
-                    settledThreads.push(thr.id);
-                }
-            }
-            for (const p of stepPercepts) {
-                collectedPercepts.push(p);
-                if (isDigitalUnread(p)) unreadCount += 1;
-            }
-
-            // 更新工作账本中的时钟
+        abortIfNeeded();
+        // 重新扫描新增/取消的检查点；末段也交给引擎，但绝不在同一分钟结算两次。
+        let previous = startMinutes;
+        while (true) {
+            const planned = collectCheckpointMinutes(workingLedger, checkpoints.length ? previous + 1 : previous, endMinutes);
+            const cp = checkpoints.length < MAX_CHECKPOINTS ? planned[0] ?? endMinutes : endMinutes;
+            if (planned.includes(cp) && checkpoints.length < MAX_CHECKPOINTS) checkpoints.push(cp);
+            const elapsed = hasExactStart ? cp - startMinutes : parsed.deltaMinutes;
+            const stepClock = advanceClock(fromClock, elapsed, meta);
             workingLedger.clock = stepClock;
-
-            return { stepPercepts, stepTraces };
-        };
-
-        let lastMinute = startMinutes;
-        for (let i = 0; i < checkpoints.length; i++) {
-            const cp = checkpoints[i];
-            const { stepPercepts } = await stepAtCheckpoint(cp, lastMinute);
-            lastMinute = cp;
-
-            if (effectiveMode === 'natural') {
-                const waking = stepPercepts.find(p => p && p.canWake === true && isPerceivableItem(p));
-                if (waking) {
-                    interrupted = true;
-                    stoppedAtMinutes = cp;
-                    wakeReason = str(waking.text || '外界动静足以唤醒角色', 160);
-                    reason = 'interrupted_by_percept';
-                    for (let j = i + 1; j < checkpoints.length; j++) remainingCheckpoints.push(checkpoints[j]);
-                    break;
-                }
-            } else if (effectiveMode === 'conditional') {
-                const trigger = stepPercepts.find(p => isPerceivableItem(p) && isExternalPercept(p, workingLedger));
-                if (trigger) {
-                    interrupted = true;
-                    stoppedAtMinutes = cp;
-                    wakeReason = str(trigger.text || parsed.untilCondition || '条件已达成', 160);
-                    reason = 'condition_met';
-                    for (let j = i + 1; j < checkpoints.length; j++) remainingCheckpoints.push(checkpoints[j]);
-                    break;
-                }
+            const due = hasExactStart ? getDueItemsAt(workingLedger, cp) : { dueThreads: [], dueEntities: [] };
+            const ctx = { ledger: workingLedger, atMinutes: cp, clock: stepClock, ...due,
+                deltaMinutes: hasExactStart ? cp - previous : elapsed,
+                mode: effectiveMode, scale, signal };
+            const result = await runEngineStep?.(ctx);
+            abortIfNeeded();
+            if (result?.ok === false) throw new Error('世界推演失败');
+            const data = result?.data || result || {};
+            const events = array(data.worldEvents ?? data.events).filter(ev => {
+                if (!ev || (ev.id && seen.has(ev.id))) return false;
+                if (ev.id) seen.add(ev.id);
+                return true;
+            }).map(ev => ({ ...ev, at: ev.at ?? cp }));
+            // 将完整原事件交给感知层。绝不将事件正文或过滤器返回的私密 traces 当作可见痕迹。
+            const legacy = !Array.isArray(data.worldEvents) && Array.isArray(data.percepts);
+            const filtered = filterPercepts ? await filterPercepts(legacy ? data.percepts : events, ctx)
+                : legacy ? data.percepts : perception?.filterEventsToPercepts(workingLedger, events);
+            abortIfNeeded();
+            const visible = (Array.isArray(filtered) ? filtered : array(filtered?.percepts)).filter(isPerceivableItem);
+            const unread = Array.isArray(filtered) ? 0 : clampInt(filtered?.unreadIncrement, 0, 999, 0);
+            const priorIds = new Set(array(workingLedger.percepts).map(p => p.id));
+            const next = commitStep(workingLedger, data, events, visible, unread, meta, ledgerApi, perception);
+            if (hasExactStart && result && !result.meta?.skipped) consumeDueTimers(workingLedger, next, cp);
+            const stepPercepts = next.percepts.filter(p => !priorIds.has(p.id) && isPerceivableItem(p));
+            if (Array.isArray(filtered)) {
+                const extra = stepPercepts.filter(isDigitalUnread).length;
+                next.player.devices.phone.unreadCount = Math.min(999, next.player.devices.phone.unreadCount + extra);
+                unreadCount += extra;
             }
-        }
-
-        if (!interrupted) {
-            stoppedAtMinutes = endMinutes;
-            if (effectiveMode === 'conditional') {
-                reason = 'no_event_reached_natural_node';
-            } else if (effectiveMode === 'forced') {
-                reason = 'forced_complete';
-            } else {
-                reason = 'completed';
+            unreadCount += unread;
+            collectedPercepts.push(...stepPercepts);
+            for (const p of stepPercepts) if (p.channel === 'trace') traces.push(p);
+            if (legacy) for (const tr of array(data.traces)) if (isPerceivableItem(tr)) traces.push({ text: tr.text, stage: tr.stage });
+            for (const t of Object.values(next.threads)) {
+                if (closed(t.status) && !closed(workingLedger.threads?.[t.id]?.status) && !settledThreads.includes(t.id)) settledThreads.push(t.id);
             }
+            workingLedger = next;
+            const trigger = effectiveMode === 'natural' ? stepPercepts.find(p => p.canWake === true)
+                : effectiveMode === 'conditional' ? stepPercepts.find(p => isExternalPercept(p, workingLedger)) : null;
+            if (trigger) {
+                interrupted = true;
+                stoppedAtMinutes = cp;
+                wakeReason = str(trigger.text, 160);
+                reason = effectiveMode === 'natural' ? 'interrupted_by_percept' : 'condition_met';
+                if (hasExactStart) remainingCheckpoints = collectCheckpointMinutes(workingLedger, cp + 1, endMinutes);
+                break;
+            }
+            if (cp === endMinutes) break;
+            previous = cp;
         }
-
-        const actualDelta = Math.max(0, stoppedAtMinutes - startMinutes);
-        const toClock = advanceClock(fromClock, actualDelta, {
-            granularity: (fromClock.calendarMode === 'fuzzy' || fromClock.granularity === 'fuzzy') ? fromClock.granularity : undefined
-        });
+        if (!interrupted) reason = effectiveMode === 'conditional' ? 'no_event_reached_natural_node'
+            : effectiveMode === 'forced' ? 'forced_complete' : 'completed';
+        const actualDelta = hasExactStart ? stoppedAtMinutes - startMinutes : parsed.deltaMinutes;
+        const toClock = workingLedger.clock;
 
         const prompt = buildTimeSkipTransitionPrompt({
             fromClock,
@@ -1192,12 +1015,14 @@
                 scale,
                 signal
             });
+            abortIfNeeded();
             summary = typeof res === 'string' ? res.trim() : str(res?.text || res?.content || '', 1200);
         }
 
         return {
             mode: effectiveMode,
             scale,
+            ledger: workingLedger,
             request: parsed,
             fromClock,
             toClock,

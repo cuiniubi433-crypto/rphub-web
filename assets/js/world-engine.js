@@ -59,6 +59,73 @@
 
     const normalizeDueList = (items) => (Array.isArray(items) ? items.filter(Boolean) : []);
 
+    const unwrapExtractResult = (raw) => {
+        if (!raw || typeof raw !== 'object') return null;
+        if (raw.data && typeof raw.data === 'object' && ('actions' in raw.data || 'timeIntent' in raw.data || 'facts' in raw.data || 'threads' in raw.data || 'authorOverride' in raw.data)) {
+            return raw.data;
+        }
+        return raw;
+    };
+
+    const clearConsumedTimers = (output, ledger, dueThreads, dueEntities, nowMinutes) => {
+        if (!isFiniteNum(nowMinutes)) return output;
+        const out = output && typeof output === 'object' ? output : emptyOutput();
+        const closedIds = new Set((out.closedThreads || []).map(c => c && c.id).filter(Boolean));
+        const existingChanges = Array.isArray(out.stateChanges) ? out.stateChanges.slice() : [];
+        const newThreads = Array.isArray(out.newThreads) ? out.newThreads : [];
+        const updatedThreadPatches = new Map();
+        for (const sc of existingChanges) {
+            if (sc && sc.kind === 'thread' && sc.id && sc.patch && typeof sc.patch === 'object') {
+                updatedThreadPatches.set(sc.id, sc.patch);
+            }
+        }
+        const newThreadMap = new Map(newThreads.filter(t => t && t.id).map(t => [t.id, t]));
+        const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+        const closedStatus = new Set(['resolved', 'expired', 'abandoned']);
+
+        for (const t of normalizeDueList(dueThreads)) {
+            if (!t || !t.id || closedIds.has(t.id) || CLOSED_THREAD_STATUSES.has(t.status)) continue;
+            const scPatch = updatedThreadPatches.get(t.id);
+            const nt = newThreadMap.get(t.id);
+            if ((scPatch && closedStatus.has(scPatch.status)) || (nt && closedStatus.has(nt.status))) continue;
+            const clearPatch = {};
+            for (const key of ['dueAt', 'nextActionAt']) {
+                const cur = toInt(t[key], null);
+                if (cur === null || cur > nowMinutes) continue;
+                const modelTouched = (scPatch && hasOwn(scPatch, key)) || (nt && hasOwn(nt, key));
+                if (!modelTouched) clearPatch[key] = null;
+            }
+            if (Object.keys(clearPatch).length) {
+                if (scPatch) Object.assign(scPatch, clearPatch);
+                else existingChanges.push({ kind: 'thread', id: t.id, patch: { ...clearPatch, lastActionAt: nowMinutes } });
+            }
+        }
+
+        const existingChecks = Array.isArray(out.nextChecks) ? out.nextChecks.slice() : [];
+        const checkedEntityIds = new Set(existingChecks.map(n => n && n.entityId).filter(Boolean));
+        const entityPatches = new Map();
+        for (const sc of existingChanges) {
+            if (sc && sc.kind === 'entity' && sc.id && sc.patch && typeof sc.patch === 'object') {
+                entityPatches.set(sc.id, sc.patch);
+            }
+        }
+        for (const e of normalizeDueList(dueEntities)) {
+            if (!e || !e.id) continue;
+            const ep = entityPatches.get(e.id);
+            const nextCheckAt = toInt(e.nextCheckAt, null);
+            if (nextCheckAt !== null && nextCheckAt <= nowMinutes && !checkedEntityIds.has(e.id) && !(ep && hasOwn(ep, 'nextCheckAt'))) {
+                existingChecks.push({ entityId: e.id, nextCheckAt: null, condition: '' });
+                checkedEntityIds.add(e.id);
+            }
+            const deadline = toInt(e.deadline, null);
+            if (deadline !== null && deadline <= nowMinutes && !(ep && hasOwn(ep, 'deadline'))) {
+                if (ep) ep.deadline = null;
+                else existingChanges.push({ kind: 'entity', id: e.id, patch: { deadline: null } });
+            }
+        }
+        return { ...out, stateChanges: existingChanges, nextChecks: existingChecks };
+    };
+
     const getPlayerLocationId = (ledger) => C.str(ledger?.player?.locationId, 64);
 
     const getConnectedSpaceIds = (ledger, locId) => {
@@ -221,7 +288,7 @@
     // 纯 JS 确定性预筛：没有任何因果变化时直接返回 shouldRun: false（0 模型调用）
     const evaluateDeterministicTriggers = (ledger, options = {}) => {
         const opts = options && typeof options === 'object' ? options : {};
-        const extractResult = opts.extractResult || null;
+        const extractResult = unwrapExtractResult(opts.extractResult);
         const nowMinutes = resolveNowMinutes(ledger, opts.nowMinutes, opts.elapsedMinutes);
         const elapsedMinutes = resolveElapsedMinutes(opts.elapsedMinutes, ledger, nowMinutes);
 
@@ -366,13 +433,14 @@
     const classifyComplexity = (input = {}) => {
         const {
             ledger = null,
-            extractResult = null,
+            extractResult: rawExtractResult = null,
             elapsedMinutes = 0,
             dueThreads = [],
             dueEntities = [],
             timedOutThreads = [],
             triggerReason = ''
         } = input && typeof input === 'object' ? input : {};
+        const extractResult = unwrapExtractResult(rawExtractResult);
 
         const dueT = normalizeDueList(dueThreads);
         const dueE = normalizeDueList(dueEntities);
@@ -613,7 +681,7 @@
     const buildEngineMessages = (input = {}) => {
         const {
             ledger = null,
-            extractResult = null,
+            extractResult: rawExtractResult = null,
             elapsedMinutes = 0,
             dueThreads = [],
             dueEntities = [],
@@ -623,6 +691,7 @@
             budgetInputTokens = C.DEFAULT_BUDGET.maxBgInputTokens,
             tier = 'M'
         } = input && typeof input === 'object' ? input : {};
+        const extractResult = unwrapExtractResult(rawExtractResult);
 
         const budget = C.clampInt(budgetInputTokens, 200, 6000, C.DEFAULT_BUDGET.maxBgInputTokens);
         const normPrecision = C.oneOf(precision, C.PRECISION_MODES, 'standard');
@@ -778,6 +847,7 @@
             const locationId = C.str(ownerEntity?.locationId || ledger?.player?.locationId || '', 64);
             const isNextActionableOnly = nextDue && !timedOut && !pastDue;
             if (isNextActionableOnly && alts.length === 0) {
+                stateChanges.push({ kind: 'thread', id: thread.id, patch: { nextActionAt: null, lastActionAt: nowMinutes } });
                 continue;
             }
             if (alts.length > 0) {
@@ -863,12 +933,15 @@
                 });
             }
 
-            if (thread.ownerId && ownerEntity) {
+            if (thread.ownerId && ownerEntity && isFiniteNum(ownerEntity.nextCheckAt) && Number(ownerEntity.nextCheckAt) <= nowMinutes) {
                 nextChecks.push({
                     entityId: thread.ownerId,
                     nextCheckAt: null,
                     condition: ''
                 });
+            }
+            if (thread.ownerId && ownerEntity && isFiniteNum(ownerEntity.deadline) && Number(ownerEntity.deadline) <= nowMinutes) {
+                stateChanges.push({ kind: 'entity', id: thread.ownerId, patch: { deadline: null } });
             }
         }
 
@@ -878,12 +951,11 @@
             : Object.values(ledger?.entities || {}).filter(e => e && isEntityDue(e, nowMinutes));
         for (const entity of rawDueEntities) {
             if (!entity || !entity.id) continue;
-            if (nextChecks.some(n => n.entityId === entity.id)) continue;
-            const hasRemaining = Object.values(ledger?.threads || {}).some(t =>
-                t && NON_TERMINAL_CHECK_STATUSES.has(t.status) && t.ownerId === entity.id && !closedThreads.some(c => c.id === t.id)
-            );
-            if (!hasRemaining) {
+            if (!nextChecks.some(n => n.entityId === entity.id) && isFiniteNum(entity.nextCheckAt) && Number(entity.nextCheckAt) <= nowMinutes) {
                 nextChecks.push({ entityId: entity.id, nextCheckAt: null, condition: '' });
+            }
+            if (isFiniteNum(entity.deadline) && Number(entity.deadline) <= nowMinutes) {
+                stateChanges.push({ kind: 'entity', id: entity.id, patch: { deadline: null } });
             }
         }
 
@@ -925,12 +997,19 @@
     const sanitizeKnowledgeTransfers = (worldEvents) => worldEvents.map(ev => {
         const transfers = Array.isArray(ev.knowledgeTransfers) ? ev.knowledgeTransfers : [];
         const cleanedTransfers = transfers
-            .filter(k => k && typeof k === 'object' && C.str(k.entityId, 64) && C.str(k.fact || k.text, 160))
-            .map(k => ({
-                entityId: C.str(k.entityId, 64),
-                fact: C.str(k.fact || k.text, 160),
-                source: C.oneOf(k.source, C.INFO_SOURCES, 'inferred')
-            }));
+            .filter(k => k && typeof k === 'object' && C.str(k.entityId, 64) && C.str(k.fact || k.factText || k.text, 160))
+            .map(k => {
+                const fact = C.str(k.fact || k.factText || k.text, 160);
+                const out = {
+                    entityId: C.str(k.entityId, 64),
+                    fact,
+                    factText: fact,
+                    source: C.oneOf(k.source, C.INFO_SOURCES, 'inferred')
+                };
+                if (C.str(k.sourceEntityId, 64)) out.sourceEntityId = C.str(k.sourceEntityId, 64);
+                if (k.asBelief === true || out.source === 'inferred') out.asBelief = true;
+                return out;
+            });
         return {
             ...ev,
             knowledgeTransfers: cleanedTransfers
@@ -959,7 +1038,7 @@
     const runStep = async (input = {}) => {
         const opts = input && typeof input === 'object' ? input : {};
         const ledger = opts.ledger || C.createEmptyLedger('');
-        const extractResult = opts.extractResult || null;
+        const extractResult = unwrapExtractResult(opts.extractResult);
         const precision = C.oneOf(opts.precision, C.PRECISION_MODES, 'standard');
         const budgetInputTokens = C.clampInt(opts.budgetInputTokens, 200, 6000, C.DEFAULT_BUDGET.maxBgInputTokens);
         const budgetOutputTokens = C.clampInt(opts.budgetOutputTokens, 100, 2000, C.DEFAULT_BUDGET.maxBgOutputTokens);
@@ -1097,7 +1176,7 @@
                 });
             }
 
-            const validated = C.validateEngineOutput(parsed);
+            const validated = clearConsumedTimers(C.validateEngineOutput(parsed), ledger, dueThreads, dueEntities, nowMinutes);
             validated.worldEvents = sanitizeKnowledgeTransfers(validated.worldEvents);
 
             return C.makeResult(true, validated, '', {

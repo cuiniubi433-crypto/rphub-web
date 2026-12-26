@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-26.3">
+    <meta name="rphub-build" content="2026-12-26.4">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -1009,6 +1009,9 @@
                             </div>
                         </section>
                                     <section v-if="settings.roleSlotsPanelTab === 'background'" class="background-config space-y-3">
+                                        <div id="living-world-settings-host" ref="livingWorldSettingsHost"></div>
+                                        <p v-if="settings.livingWorld.enabled" class="text-xs text-gray-500">活世界运行中，旧版独立推演已暂停。关闭活世界后恢复原设置。</p>
+                                        <div v-show="!settings.livingWorld.enabled" class="space-y-3">
                                         <h4 class="text-sm font-semibold">背景推演 · 独立模型线路</h4>
                                         <p class="text-xs text-gray-500">正常聊天仍使用原来的线路。这个模型专门推演其他国家、势力和 NPC 的行动，结果保存在当前角色分支，并加入本轮聊天上下文。</p>
                                         <label class="flex items-center gap-2 text-xs"><input type="checkbox" v-model="settings.backgroundEnabled">启用背景推演</label>
@@ -1025,8 +1028,6 @@
                                         <p v-if="backgroundState.error" class="text-xs text-red-500">{{ backgroundState.error }}</p>
                                         <p v-if="backgroundState.lastRun" class="text-xs text-gray-500">最近推演：{{ new Date(backgroundState.lastRun).toLocaleString() }}</p>
                                         <details v-if="backgroundState.output"><summary class="text-xs">查看当前分支的背景记录</summary><p class="whitespace-pre-wrap text-xs mt-2">{{ backgroundState.output }}</p></details>
-                                        <div class="pt-3 mt-3 border-t border-gray-200/80">
-                                            <div id="living-world-settings-host" ref="livingWorldSettingsHost"></div>
                                         </div>
                                     </section>
 
@@ -1210,6 +1211,9 @@
                             </div>
                         </transition>
                         <div class="composer-options">
+                        <button v-if="settings.livingWorld.enabled && currentCharacter" class="lw-strip" type="button" @click="openWorldReport" aria-label="查看活世界推演记录">
+                            <strong>活世界</strong><span aria-live="polite">{{ livingWorldView.title }}</span><b>查看 ›</b>
+                        </button>
 
                         <!-- 系统指令：和正文一起发出去，但按系统命令处理，不当角色台词 -->
                         <div v-if="settings.systemDirectiveEnabled" class="px-0 pt-2">
@@ -4399,7 +4403,7 @@
         // 而且一定会触发一次隐式 reflow。改成 createElement + async=false 保序加载，
         // 一次性挂上去，解析器不用被打断。
         (function (stamp) {
-            var names = ['custom-image-api', 'image-assets', 'background-reasoning', 'world-ledger-contract', 'world-ledger', 'world-extractor', 'world-engine', 'world-perception', 'world-time', 'world-settings', 'image-job-queue', 'built-in-content', 'core-utils', 'api-utils', 'embedding-cache', 'memory-index', 'ui-field-index', 'data-services', 'runtime-services',
+            var names = ['custom-image-api', 'image-assets', 'background-reasoning', 'world-ledger-contract', 'world-ledger', 'world-extractor', 'world-engine', 'world-perception', 'world-time', 'world-resume', 'world-session', 'world-settings', 'image-job-queue', 'built-in-content', 'core-utils', 'api-utils', 'embedding-cache', 'memory-index', 'ui-field-index', 'data-services', 'runtime-services',
                 'worldinfo-tool', 'chat-notes', 'chat-navigator', 'chat-export-full', 'spot-image', 'image-advanced',
                 'cloud-backup', 'update-check', 'ui-components', 'role-slots', 'side-tasks', 'sync-merge', 'cloud-sync', 'copilot-project-links', 'studio-host-bridge', 'play-edit', 'mojan-copilot', 'copilot-selection', 'copilot-context', 'app'];
             var boot = function () {

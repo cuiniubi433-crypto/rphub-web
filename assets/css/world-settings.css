@@ -1,4 +1,15 @@
 /* RP Hub 活世界设置面板 · 独立样式（支持亮/暗色与 375px 移动端零横向溢出） */
+.lw-strip { display:flex; align-items:center; gap:.55rem; width:100%; min-width:0; padding:.38rem .65rem; font-size:12px; color:var(--c-text-2,#565667); text-align:left; }
+.lw-strip strong,.lw-strip b { flex:none; color:var(--c-accent,#2d7967); font-weight:600; }
+.lw-strip span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.lw-activity { overflow-wrap:anywhere; }
+.lw-activity .lw-actions { display:flex; flex-wrap:wrap; gap:.4rem; }
+.lw-activity .lw-input { width:auto; min-width:0; flex:1 1 6rem; }
+.lw-activity-title,.lw-receipt { color:var(--lw-text); font-size:.8rem; line-height:1.65; }
+.lw-receipt { padding:.65rem .8rem; background:var(--lw-accent-soft); border-radius:var(--lw-radius-md); }
+.lw-receipt strong { color:var(--lw-accent); }
+.lw-receipt p { margin:.2rem 0 0; }
+.lw-activity .lw-btn:disabled { opacity:.55; }
 
 .lw-settings-root {
     --lw-surface: var(--c-surface, #ffffff);

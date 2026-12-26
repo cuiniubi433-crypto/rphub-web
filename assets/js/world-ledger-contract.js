@@ -385,6 +385,14 @@
         };
     };
 
+    // 只保留由应用构造的可见摘要，不把原始调用、报错或模型对象复制进记录。
+    const normalizeReport = r => !r || typeof r !== 'object' ? null : ({
+        kind: oneOf(r.kind, ['resume', 'turn', 'skip', 'clock', 'check'], 'turn'),
+        turn: clampInt(r.turn, 0, 1e9, 0), floor: clampInt(r.floor, 0, 1e9, 0),
+        messageId: str(r.messageId, 80), at: clampInt(r.at, 0, 1e15, 0),
+        count: clampInt(r.count, 0, 1e7, 0), title: str(r.title, 100),
+        lines: safeArray(r.lines, 12).filter(s => typeof s === 'string').map(s => str(s, 240))
+    });
     const normalizeLedger = (raw, scopeId = '') => {
         const src = raw && typeof raw === 'object' ? raw : {};
         const spaces = {};
@@ -417,6 +425,8 @@
         return {
             version: CONTRACT_VERSION,
             scopeId: str(scopeId || src.scopeId, 160),
+            resume: normalizeReport(src.resume),
+            reports: (Array.isArray(src.reports) ? src.reports.slice(-12) : []).map(normalizeReport).filter(Boolean),
             clock: createEmptyClock(src.clock || {}),
             player: normalizePlayer(src.player || {}),
             spaces,
@@ -521,6 +531,12 @@
                 at: intOrNull(e.at),
                 text: str(e.text, 160),
                 perceptText: str(e.perceptText, DEFAULT_BUDGET.maxPerceptChars),
+                digitalChannel: str(e.digitalChannel, 32),
+                isBroadcast: e.isBroadcast === true,
+                isKnocking: e.isKnocking === true,
+                dedupeKey: str(e.dedupeKey, 96),
+                sourceMessageId: str(e.sourceMessageId, 80),
+                sourceTurn: clampInt(e.sourceTurn, 0, 1e9, 0),
                 channel: oneOf(e.channel, PERCEPT_CHANNELS, 'physical'),
                 origin: oneOf(e.origin, NEED_SOURCES, 'daily'),
                 sourceId: str(e.sourceId, 64),
@@ -542,13 +558,13 @@
     };
 
     // 可见性硬过滤：主模型永远只能拿到通过过滤的 percept，绝不能拿到隐藏账本全文
-    const buildVisiblePerceptBlock = (percepts, options = {}) => {
+    const buildVisiblePerceptDelivery = (percepts, options = {}) => {
         const maxTokens = clampInt(options.maxTokens, 40, 1500, DEFAULT_BUDGET.maxMainInjectTokens);
         const maxCount = clampInt(options.maxCount, 1, 16, DEFAULT_BUDGET.maxPendingPercepts);
         const list = (Array.isArray(percepts) ? percepts : [])
             .filter(p => p && !p.delivered && (p.stage === 'perceivable' || p.stage === 'noticed' || p.stage === 'understood') && p.spoilerFree !== false && str(p.text, DEFAULT_BUDGET.maxPerceptChars))
             .slice(0, maxCount);
-        if (!list.length) return '';
+        const ids = [];
         const head = '<living_world_percepts>\n[当前可感知的动静]\n以下内容仅是角色当下确实能看到、听到、摸到或收到的事实。不要解释原因，不要泄露未发生或看不见的事，不要替玩家决定反应。';
         const tail = '\n</living_world_percepts>';
         const lines = [];
@@ -556,13 +572,14 @@
         for (const item of list) {
             const line = `\n- ${escapeBlockText(str(item.text, DEFAULT_BUDGET.maxPerceptChars))}`;
             const cost = estimateTokens(line);
-            if (lines.length > 0 && tokens + cost > maxTokens) break;
+            if (tokens + cost > maxTokens) continue;
             lines.push(line);
+            if (item.id) ids.push(item.id);
             tokens += cost;
         }
-        if (!lines.length) return '';
-        return head + lines.join('') + tail;
+        return { block: lines.length ? head + lines.join('') + tail : '', ids };
     };
+    const buildVisiblePerceptBlock = (percepts, options) => buildVisiblePerceptDelivery(percepts, options).block;
 
     // 验证账本基本不变量
     const validateLedger = (ledger) => {
@@ -657,6 +674,7 @@
         createEmptyLedger,
         validateExtractorOutput,
         validateEngineOutput,
+        buildVisiblePerceptDelivery,
         buildVisiblePerceptBlock,
         validateLedger,
         extractLooseJson,

@@ -94,7 +94,7 @@
     ]);
 
     const PRECISION_NOTICE = '仅影响推演细腻程度，不增加强制事件频率。';
-    const ENABLE_NOTICE = '开启后替代旧的自由文本背景报告注入，关闭后恢复原有行为。';
+    const ENABLE_NOTICE = '开启后替代旧的自由文本背景报告注入，关闭后恢复原有行为。首次接续会读取本分支最近剧情，可能调用一次 S 模型整理；不会重写聊天。';
     const RESET_CONFIRM_TEXT = '确定重置当前分支的世界状态吗？这会清空本分支的账本、时间、事务与感知记录，且无法撤销。';
 
     const toSafeInt = (value) => {
@@ -309,6 +309,7 @@
         let resetConfirmOpen = false;
         let resetStatusText = '';
         let debugDetailsOpen = false;
+        let expanded = false, showBehind = false, clockInput = '';
         const cleanups = [];
 
         const listen = (node, event, handler) => {
@@ -342,10 +343,14 @@
         const executeReset = () => {
             if (destroyed) return;
             resetConfirmOpen = false;
-            resetStatusText = '已重置当前分支世界状态';
-            if (typeof safeHooks.onResetWorld === 'function') {
-                safeHooks.onResetWorld();
-            }
+            const finish = ok => {
+                resetStatusText = ok === false ? '重置未完成' : '已重置当前分支世界状态';
+                render();
+            };
+            const result = safeHooks.onResetWorld?.();
+            if (!result?.then) return finish(result);
+            resetStatusText = '正在重置…';
+            result.then(finish, () => finish(false));
             render();
         };
 
@@ -439,6 +444,59 @@
             listen(enableToggle.input, 'change', () => commitPatch({ enabled: enableToggle.input.checked }));
             secEnable.appendChild(enableToggle.row);
             body.appendChild(secEnable);
+
+            const activity = s.enabled && safeHooks.getActivity?.();
+            if (activity) {
+                const box = el(doc, 'section', { className: 'lw-section lw-activity', 'data-lw-role': 'activity' });
+                const add = (text, cls = 'lw-hint') => box.appendChild(el(doc, 'p', { className: cls }, text));
+                const button = (parent, action, text, handler, disabled = false) => {
+                    const btn = el(doc, 'button', { type: 'button', className: 'lw-btn', 'data-lw-action': action, disabled }, text);
+                    listen(btn, 'click', handler); parent.appendChild(btn);
+                };
+                add('当前分支 · 推演记录', 'lw-section__title');
+                add(activity.summary || '尚未读入分支');
+                if (activity.busy || activity.error || !activity.reports.length) add(activity.title, 'lw-activity-title');
+                if (activity.resume && activity.reports[0]?.kind !== 'resume') add(activity.resume.title);
+                for (const r of activity.reports.slice(0, expanded ? 12 : 1)) {
+                    const item = el(doc, 'article', { className: 'lw-receipt' });
+                    const ts = new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                    item.appendChild(el(doc, 'strong', null, `${r.title}  ·  ${ts}`));
+                    for (const line of r.lines) item.appendChild(el(doc, 'p', null, line));
+                    box.appendChild(item);
+                }
+                const actions = el(doc, 'div', { className: 'lw-actions' });
+                button(actions, 'check', '立即推演', () => safeHooks.onCheck(), activity.busy);
+                button(actions, 'resume', '补读近况', () => safeHooks.onResume(), activity.busy);
+                if (activity.reports.length > 1) button(actions, 'history', expanded ? '收起' : `更多记录 (${activity.reports.length})`, () => { expanded = !expanded; render(); });
+                box.appendChild(actions);
+                add('立即推演只检查当前时刻，不快进、不写正文。补读只填空缺，可能调用一次 S 模型。');
+                const clock = el(doc, 'div', { className: 'lw-actions' });
+                const input = el(doc, 'input', { type: 'time', className: 'lw-input', 'aria-label': '故事当天时间', value: clockInput || activity.time });
+                listen(input, 'input', () => { clockInput = input.value; });
+                clock.appendChild(input);
+                button(clock, 'clock', '校准故事时间', () => {
+                    if (!input.value) { input.required = true; input.reportValidity?.(); return; }
+                    clockInput = ''; safeHooks.onClock(input.value);
+                }, activity.busy);
+                box.appendChild(clock);
+                add('按故事当天填写，不是手机时间。模糊或古代时间可留空。');
+                button(box, 'behind', showBehind ? '收起幕后记录' : '查看幕后记录（含剧透）', () => { showBehind = !showBehind; render(); });
+                if (showBehind && ledger) {
+                    add('仅在这里查看，隐藏信息不会交给主笔。');
+                    const people = Object.values(ledger.entities || {}).map(e => e.name).filter(Boolean);
+                    if (people.length) add(`人物：${people.slice(0, 20).join('、')}`, 'lw-activity-title');
+                    const tasks = Object.values(ledger.threads || {});
+                    const status = { pending: '待处理', waiting: '等待', in_progress: '进行中', resolved: '已完成', expired: '已过期', abandoned: '已放弃' };
+                    for (const t of tasks.slice(-12)) {
+                        const due = t.dueAt == null ? '' : ` · ${formatClockLabel({ storyMinutes: t.dueAt })}`;
+                        add(`${status[t.status] || '待核对'}${due}：${t.title}`, 'lw-activity-title');
+                    }
+                    const events = (ledger.eventsLog || []).slice(-12).reverse();
+                    for (const ev of events) add(`${ev.sourceTurn ? `第 ${ev.sourceTurn} 轮` : '推演'} · ${ev.text}`, 'lw-activity-title');
+                    if (!events.length) add('尚无后台事件。未发生的行动不会写成结果。');
+                }
+                body.appendChild(box);
+            }
 
             // 2. 模拟精度
             const secPrecision = el(doc, 'div', { className: 'lw-section' });

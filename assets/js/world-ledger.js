@@ -36,15 +36,14 @@
     };
 
     const toIntOrNull = (value) => {
-        if (value === null || value === undefined || value === '') return null;
+        if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
         const num = Number(value);
         return Number.isFinite(num) ? Math.trunc(num) : null;
     };
 
     const toNonNegInt = (value, fallback = 0) => {
-        const num = Number(value);
-        if (!Number.isFinite(num)) return fallback;
-        return Math.max(0, Math.trunc(num));
+        const num = toIntOrNull(value);
+        return num === null ? fallback : Math.max(0, num);
     };
 
     const toStr = (C, value, maxLen = 200) => {
@@ -89,7 +88,7 @@
     const makeSnapshotEntry = (C, ledger, meta = {}) => {
         const floor = toNonNegInt(meta.floor, toNonNegInt(ledger.clock?.lastUpdatedFloor, 0));
         const turn = toNonNegInt(meta.turn, toNonNegInt(ledger.clock?.lastUpdatedTurn, 0));
-        const messageId = toStr(C, meta.messageId || ledger.clock?.lastMessageId || '', 80);
+        const messageId = toStr(C, meta.messageId ?? ledger.clock?.lastMessageId, 80);
         const now = toNonNegInt(meta.now, Date.now());
         const keyNode = Boolean(meta.keyNode || meta.isKeyNode);
         const storyMinutes = toIntOrNull(ledger.clock?.storyMinutes);
@@ -113,6 +112,7 @@
         const list = Array.isArray(snapshots) ? snapshots.filter(s => s && typeof s === 'object') : [];
         const limit = Math.max(1, toNonNegInt(maxSnapshots, 40));
         if (list.length <= limit) return list;
+        if (limit === 1) return list.slice(-1);
 
         const keptIndices = new Set();
         // 先保留首份快照（开局锚点）
@@ -138,7 +138,11 @@
         const C = resolveContract(injectedContract);
         const budget = getBudget(C);
         const base = C.normalizeLedger(ledger || C.createEmptyLedger(''));
-        const maxSnapshots = Math.max(1, toNonNegInt(meta.maxSnapshots, budget.maxSnapshots));
+        // 接入或仅投递时可能没有 clock delta，快照与其内部状态仍须指向同一个节点。
+        base.clock.lastUpdatedTurn = toNonNegInt(meta.turn, base.clock.lastUpdatedTurn);
+        base.clock.lastUpdatedFloor = toNonNegInt(meta.floor, base.clock.lastUpdatedFloor);
+        base.clock.lastMessageId = toStr(C, meta.messageId ?? base.clock.lastMessageId, 80);
+        const maxSnapshots = Math.min(budget.maxSnapshots, Math.max(1, toNonNegInt(meta.maxSnapshots, budget.maxSnapshots)));
         const nextSnapshots = base.snapshots.map(s => {
             const copy = cloneValue(C, s);
             if (copy && copy.state && typeof copy.state === 'object' && 'snapshots' in copy.state) {
@@ -187,7 +191,8 @@
             const item = typeof raw === 'string'
                 ? C.normalizeFactItem({ text: raw, source: 'initial', messageId: meta.messageId, turn: meta.turn, at: meta.at })
                 : (raw && typeof raw === 'object'
-                    ? C.normalizeFactItem(Object.assign({ messageId: meta.messageId, turn: meta.turn, at: meta.at }, raw))
+                    ? C.normalizeFactItem({ ...raw, messageId: raw.messageId || meta.messageId,
+                        turn: raw.turn || meta.turn, at: raw.at ?? meta.at })
                     : null);
             if (!item) continue;
             const key = `${item.id}|${item.text}`;
@@ -207,7 +212,7 @@
             const item = typeof raw === 'string'
                 ? C.normalizeBeliefItem({ text: raw, basis: 'inferred', confidence: 0.5, messageId: meta.messageId, turn: meta.turn })
                 : (raw && typeof raw === 'object'
-                    ? C.normalizeBeliefItem(Object.assign({ messageId: meta.messageId, turn: meta.turn }, raw))
+                    ? C.normalizeBeliefItem({ ...raw, messageId: raw.messageId || meta.messageId, turn: raw.turn || meta.turn })
                     : null);
             if (!item) continue;
             if (seenText.has(item.text)) {
@@ -237,7 +242,17 @@
         if (hasOwn(patch, 'isPublic')) merged.isPublic = patch.isPublic;
         if (hasOwn(patch, 'exits')) {
             if (Array.isArray(patch.exits)) {
-                merged.exits = patch.exits;
+                // 按目的地更新门锁时保留通行耗时和其他出口；空数组显式清空。
+                const exits = patch.exits.length ? base.exits.slice() : [];
+                for (const item of patch.exits) {
+                    const exit = typeof item === 'string' ? { to: item } : item;
+                    const to = toStr(C, exit?.to, 64);
+                    if (!to) continue;
+                    const i = exits.findIndex(x => x.to === to && (!exit.via || x.via === exit.via));
+                    if (i < 0) exits.push({ ...exit, to });
+                    else exits[i] = { ...exits[i], ...exit, to };
+                }
+                merged.exits = exits;
             }
         }
         if (hasOwn(patch, 'accessEntityIds')) merged.accessEntityIds = mergeUniqueStrings(base.accessEntityIds, patch.accessEntityIds, 24, C, 64);
@@ -271,15 +286,20 @@
         if (hasOwn(patch, 'relations') && patch.relations && typeof patch.relations === 'object' && !Array.isArray(patch.relations)) {
             merged.relations = Object.assign({}, base.relations || {}, patch.relations);
         }
-        if (hasOwn(patch, 'sourceTurn')) merged.sourceTurn = patch.sourceTurn;
-        else if (!existing) merged.sourceTurn = meta.turn;
-        if (hasOwn(patch, 'sourceMessageId')) merged.sourceMessageId = patch.sourceMessageId;
-        else if (!existing) merged.sourceMessageId = meta.messageId;
+        if (!existing) {
+            merged.sourceTurn = patch.sourceTurn || meta.turn;
+            merged.sourceMessageId = patch.sourceMessageId || meta.messageId;
+        }
         return C.normalizeEntity(id, merged);
     };
 
     const mergeClockDelta = (currentClock, patch, meta, C) => {
         const next = Object.assign({}, currentClock);
+        // 回退被拒时连同该时间对应的日期、星期和标签一起拒绝。
+        const minutes = toIntOrNull(patch?.storyMinutes);
+        const day = toIntOrNull(patch?.dayIndex);
+        if (patch?.allowRewind !== true && ((minutes !== null && next.storyMinutes !== null && minutes < next.storyMinutes)
+            || (day !== null && day < next.dayIndex && minutes === null))) patch = null;
         if (patch && typeof patch === 'object') {
             if (hasOwn(patch, 'calendarMode')) next.calendarMode = C.oneOf(patch.calendarMode, C.CALENDAR_MODES, next.calendarMode);
             if (hasOwn(patch, 'granularity')) next.granularity = C.oneOf(patch.granularity, C.TIME_GRANULARITIES, next.granularity);
@@ -289,7 +309,7 @@
                     // 显式置空时允许回退为模糊时间，但不强造 0
                     next.storyMinutes = null;
                 } else {
-                    const num = Number(patch.storyMinutes);
+                    const num = minutes;
                     if (Number.isFinite(num)) {
                         const target = Math.max(0, Math.trunc(num));
                         // 防止非显式时间回退
@@ -309,7 +329,7 @@
         }
         next.lastUpdatedTurn = toNonNegInt(meta.turn, next.lastUpdatedTurn);
         next.lastUpdatedFloor = toNonNegInt(meta.floor, next.lastUpdatedFloor);
-        if (meta.messageId) next.lastMessageId = toStr(C, meta.messageId, 80);
+        next.lastMessageId = meta.messageId;
         return C.createEmptyClock(next);
     };
 
@@ -401,7 +421,7 @@
                 map[id] = Object.assign({}, map[id], { tier: 'far' });
             }
         }
-        // 总归档数超出 maxArchivedEntities 时，仅优先清理 background 临时实体，保护重要远场实体
+        // 超出契约容量时按优先级清理，而非留给下次 normalize 按插入顺序截掉最新活跃实体。
         const archivedList = Object.values(map).filter(e => !ACTIVE_ENTITY_TIERS.has(e.tier));
         if (archivedList.length > budget.maxArchivedEntities) {
             const dropOrder = archivedList.slice().sort((a, b) => {
@@ -413,14 +433,7 @@
                 const bLast = Number.isFinite(b.lastActionAt) ? b.lastActionAt : -1;
                 return aLast - bLast;
             });
-            let excess = archivedList.length - budget.maxArchivedEntities;
-            for (const item of dropOrder) {
-                if (excess <= 0) break;
-                if (item.tier === 'background' || item.priority <= 2) {
-                    delete map[item.id];
-                    excess -= 1;
-                }
-            }
+            for (const item of dropOrder.slice(0, archivedList.length - budget.maxArchivedEntities)) delete map[item.id];
         }
         return map;
     };
@@ -504,7 +517,6 @@
             // 重新整理已结束池，绝不删除未决高重要度项
             pruneClosed(maxTotal);
         }
-
         return map;
     };
 
@@ -531,7 +543,8 @@
         const m = meta && typeof meta === 'object' ? meta : {};
         const turn = toNonNegInt(m.turn, base.clock.lastUpdatedTurn);
         const floor = toNonNegInt(m.floor, base.clock.lastUpdatedFloor);
-        const messageId = toStr(C, m.messageId || '', 80);
+        const sameNode = turn === base.clock.lastUpdatedTurn && floor === base.clock.lastUpdatedFloor;
+        const messageId = toStr(C, m.messageId ?? (sameNode ? base.clock.lastMessageId : ''), 80);
         const now = toNonNegInt(m.now, Date.now());
         const storyAt = toIntOrNull(base.clock.storyMinutes);
         const applyMeta = { turn, floor, messageId, now, at: storyAt };
@@ -564,7 +577,7 @@
             if (!check || typeof check !== 'object') continue;
             const entityId = toStr(C, check.entityId, 64);
             if (!entityId) continue;
-            const target = nextEntities[entityId] || C.normalizeEntity(entityId, { id: entityId, sourceTurn: turn, sourceMessageId: messageId });
+            const target = hasOwn(nextEntities, entityId) ? nextEntities[entityId] : C.normalizeEntity(entityId, { id: entityId, sourceTurn: turn, sourceMessageId: messageId });
             if (hasOwn(check, 'nextCheckAt')) {
                 target.nextCheckAt = toIntOrNull(check.nextCheckAt);
             }
@@ -584,10 +597,8 @@
             if (!id) continue;
             const existing = nextThreads[id];
             const merged = Object.assign({}, existing || {}, rawThread, { id });
-            if (!existing) {
-                if (!hasOwn(rawThread, 'sourceTurn')) merged.sourceTurn = turn;
-                if (!hasOwn(rawThread, 'sourceMessageId')) merged.sourceMessageId = messageId;
-            }
+            merged.sourceTurn = existing?.sourceTurn ?? (rawThread.sourceTurn || turn);
+            merged.sourceMessageId = existing?.sourceMessageId ?? (rawThread.sourceMessageId || messageId);
             nextThreads[id] = C.normalizeThread(id, merged);
         }
         for (const closed of (Array.isArray(d.closedThreads) ? d.closedThreads : [])) {
@@ -616,7 +627,7 @@
             if (!rawEv || typeof rawEv !== 'object') continue;
             const text = toStr(C, rawEv.text, 160);
             if (!text) continue;
-            const at = hasOwn(rawEv, 'at') ? toIntOrNull(rawEv.at) : applyMeta.at;
+            const at = toIntOrNull(rawEv.at) ?? applyMeta.at;
             const id = toStr(C, rawEv.id, 64) || C.makeId('ev', C.stableHash(`${at ?? ''}|${text}`));
             if (existingEventIds.has(id)) continue;
             existingEventIds.add(id);
@@ -627,8 +638,8 @@
                 origin: C.oneOf(rawEv.origin, C.NEED_SOURCES, 'daily'),
                 participants: C.safeArray(rawEv.participants, 6).map(x => toStr(C, x, 64)).filter(Boolean),
                 visibility: toStr(C, rawEv.visibility, 24) || 'hidden',
-                sourceTurn: hasOwn(rawEv, 'sourceTurn') ? toNonNegInt(rawEv.sourceTurn, turn) : turn,
-                sourceMessageId: hasOwn(rawEv, 'sourceMessageId') ? toStr(C, rawEv.sourceMessageId, 80) : messageId
+                sourceTurn: toNonNegInt(rawEv.sourceTurn, 0) || turn,
+                sourceMessageId: toStr(C, rawEv.sourceMessageId, 80) || messageId
             });
         }
         const trimmedEventsLog = nextEventsLog.length > budget.maxEventsLog
@@ -653,11 +664,8 @@
 
         for (const rawP of (Array.isArray(d.percepts) ? d.percepts : [])) {
             if (!rawP || typeof rawP !== 'object') continue;
-            const prepared = Object.assign({
-                at: applyMeta.at,
-                sourceTurn: turn,
-                sourceMessageId: messageId
-            }, rawP);
+            const prepared = { ...rawP, at: rawP.at ?? applyMeta.at,
+                sourceTurn: rawP.sourceTurn || turn, sourceMessageId: rawP.sourceMessageId || messageId };
             const norm = C.normalizePercept(prepared);
             if (!norm) continue;
 
@@ -701,6 +709,7 @@
         const prunedCooldowns = pruneCooldowns(nextCooldowns, budget.maxCooldownKeys, applyMeta.at, now);
 
         const nextLedger = {
+            ...base,
             version: C.CONTRACT_VERSION,
             scopeId: base.scopeId,
             clock: nextClock,
@@ -717,15 +726,11 @@
             stats: cloneValue(C, base.stats)
         };
 
-        // 保持契约规范字段，同时保留归档后的实体与事务集合
-        return Object.assign(C.normalizeLedger(Object.assign({}, nextLedger, {
-            threads: {},
-            entities: {}
-        }), base.scopeId), {
-            entities: archivedEntities,
-            threads: archivedThreads,
-            spaces: C.normalizeLedger({ spaces: nextSpaces }).spaces
-        });
+        // 在写入前应用与重载相同的契约；全部都是高重要度未决项时，提示容量不足。
+        if (Object.keys(archivedThreads).length > budget.maxActiveThreads + budget.maxArchivedThreads) {
+            nextLedger.stats.lastError = '未决重要事务已满，新增事务未全部保存';
+        }
+        return C.normalizeLedger(nextLedger, base.scopeId);
     };
 
     const markPerceptsDelivered = (ledger, perceptIds, meta = {}, injectedContract = null) => {
@@ -739,7 +744,7 @@
         const deliveredSet = new Set(deliveredKeys);
 
         const nextPercepts = base.percepts.map(p => {
-            if (!ids.has(p.id)) return p;
+            if (!ids.has(p.id) || p.delivered) return p;
             if (p.dedupeKey && !deliveredSet.has(p.dedupeKey)) {
                 deliveredSet.add(p.dedupeKey);
                 deliveredKeys.push(p.dedupeKey);
@@ -756,12 +761,22 @@
         return base;
     };
 
+    const timeline = ledger => [ledger.resume, ...(ledger.reports || []), ...ledger.snapshots, {
+        turn: ledger.clock.lastUpdatedTurn, floor: ledger.clock.lastUpdatedFloor, messageId: ledger.clock.lastMessageId
+    }].filter(Boolean);
+
+    const turnForMessage = (ledger, id) => {
+        const records = [...ledger.worldFacts, ...ledger.player.knownFacts, ...ledger.player.believedClaims,
+            ...ledger.eventsLog, ...ledger.percepts, ...Object.values(ledger.threads), ...Object.values(ledger.entities),
+            ...Object.values(ledger.entities).flatMap(e => [...e.knownFacts, ...e.beliefs])];
+        const hit = records.find(r => (r.messageId || r.sourceMessageId) === id);
+        return hit?.turn ?? hit?.sourceTurn ?? null;
+    };
+
     const shouldRemoveByBoundary = (itemTurn, itemMsgId, opts) => {
-        if (!opts) return false;
-        if (opts.targetMsgIds && itemMsgId && opts.targetMsgIds.has(itemMsgId)) return true;
-        if (opts.beforeTurn !== null && itemTurn >= opts.beforeTurn) return true;
-        if (opts.afterTurn !== null && itemTurn > opts.afterTurn) return true;
-        return false;
+        if (itemMsgId && opts.targetMsgIds.has(itemMsgId)) return true;
+        if (itemMsgId && opts.keptMsgIds.has(itemMsgId)) return false;
+        return itemTurn > opts.maxTurn;
     };
 
     const filterFactsByBoundary = (facts, opts) => {
@@ -806,41 +821,24 @@
         };
 
         const snaps = base.snapshots.filter(s => s && typeof s === 'object' && s.state && typeof s.state === 'object');
+        const nodes = timeline(base);
+        const hit = targetMsgId && nodes.find(n => n.messageId === targetMsgId);
+        if (hit) criteria.beforeFloor = Math.min(criteria.beforeFloor ?? Infinity, hit.floor);
+        if (targetMsgId && !hit && beforeTurn === null) criteria.beforeTurn = turnForMessage(base, targetMsgId);
+        const bounded = [criteria.beforeFloor, criteria.beforeTurn, exactTurn, exactFloor].some(n => n !== null);
+        if (!bounded) return base;
+        const keep = node => matchesSnapshotBefore(node, criteria);
+        const current = nodes[nodes.length - 1];
         let chosenIndex = -1;
-
-        if (criteria.targetMsgId) {
-            const msgSnapIdx = snaps.findIndex(s => s.messageId === criteria.targetMsgId);
-            if (msgSnapIdx > 0) {
-                chosenIndex = msgSnapIdx - 1;
-            } else if (msgSnapIdx === 0) {
-                // 目标是第一份快照：无更早快照，进入按来源剔除路径
-                chosenIndex = -1;
-            } else {
-                // 未命中同 messageId 快照：若调用方同时给了 before/after 条件，则按条件挑最新符合快照
-                const hasBound = criteria.beforeTurn !== null || criteria.beforeFloor !== null || criteria.afterTurn !== null || criteria.afterFloor !== null;
-                if (hasBound) {
-                    for (let i = snaps.length - 1; i >= 0; i--) {
-                        if (matchesSnapshotBefore(snaps[i], criteria)) {
-                            chosenIndex = i;
-                            break;
-                        }
-                    }
-                }
-            }
-        } else {
-            for (let i = snaps.length - 1; i >= 0; i--) {
-                if (matchesSnapshotBefore(snaps[i], criteria)) {
-                    chosenIndex = i;
-                    break;
-                }
-            }
+        for (let i = snaps.length - 1; i >= 0; i--) {
+            if (keep(snaps[i])) { chosenIndex = i; break; }
         }
 
         if (chosenIndex >= 0) {
             const chosen = snaps[chosenIndex];
             const restored = C.normalizeLedger(cloneValue(C, chosen.state), base.scopeId);
             // 仅保留chosen及之前的快照，剔除未来快照；确保内嵌快照不携带 snapshots
-            restored.snapshots = snaps.slice(0, chosenIndex + 1).map(s => {
+            restored.snapshots = snaps.slice(0, chosenIndex + 1).filter(keep).map(s => {
                 const copy = cloneValue(C, s);
                 if (copy && copy.state && typeof copy.state === 'object') copy.state.snapshots = [];
                 return copy;
@@ -849,19 +847,23 @@
             return restored;
         }
 
+        // 曾重新接入时可以恢复接入前的独立快照；无可用快照则必须清空整个导入态。
+        if (base.resume && !keep(base.resume)) return C.createEmptyLedger(base.scopeId);
         // 无可用快照：按 sourceTurn / sourceMessageId 精准剔除后续新增数据
-        const targetMsgIds = new Set();
-        if (criteria.targetMsgId) targetMsgIds.add(criteria.targetMsgId);
-        const removeOpts = {
-            targetMsgIds,
-            beforeTurn: criteria.beforeTurn,
-            afterTurn: criteria.afterTurn
-        };
+        const discarded = nodes.filter(n => !keep(n));
+        const targetMsgIds = new Set(discarded.map(n => n.messageId).filter(Boolean));
+        if (targetMsgId) targetMsgIds.add(targetMsgId);
+        const keptMsgIds = new Set(nodes.filter(keep).map(n => n.messageId).filter(Boolean));
+        const maxTurn = Math.min(criteria.beforeTurn === null ? Infinity : criteria.beforeTurn - 1, exactTurn ?? Infinity,
+            ...discarded.map(n => n.turn - 1));
+        const removeOpts = { targetMsgIds, keptMsgIds, maxTurn };
 
         const nextWorldFacts = filterFactsByBoundary(base.worldFacts, removeOpts);
-        const nextPlayer = cloneValue(C, base.player);
-        nextPlayer.knownFacts = filterFactsByBoundary(nextPlayer.knownFacts, removeOpts);
-        nextPlayer.believedClaims = filterBeliefsByBoundary(nextPlayer.believedClaims, removeOpts);
+        const rewind = !keep(current) || discarded.length > 0;
+        // 无快照无法还原原先的设备、空间和精确时间；退回未知，不能延用未来值。
+        const nextPlayer = rewind ? C.normalizePlayer({}) : cloneValue(C, base.player);
+        nextPlayer.knownFacts = filterFactsByBoundary(base.player.knownFacts, removeOpts);
+        nextPlayer.believedClaims = filterBeliefsByBoundary(base.player.believedClaims, removeOpts);
 
         const nextEntities = {};
         for (const [id, entity] of Object.entries(base.entities)) {
@@ -886,56 +888,36 @@
             !shouldRemoveByBoundary(toNonNegInt(ev.sourceTurn, 0), ev.sourceMessageId || '', removeOpts)
         );
 
-        const nextPercepts = base.percepts.filter(p =>
-            !shouldRemoveByBoundary(toNonNegInt(p.sourceTurn, 0), p.sourceMessageId || '', removeOpts)
-        );
-
-        // 移除未来被剔除感知的 deliveredKey，避免后续重新生成被误去重
-        const removedDedupeKeys = new Set(
-            base.percepts
-                .filter(p => shouldRemoveByBoundary(toNonNegInt(p.sourceTurn, 0), p.sourceMessageId || '', removeOpts))
-                .map(p => p.dedupeKey)
-                .filter(Boolean)
-        );
-        const nextDeliveredKeys = base.deliveredKeys.filter(k => !removedDedupeKeys.has(k));
-
-        const nextClock = Object.assign({}, base.clock);
-        if (criteria.beforeTurn !== null) {
-            nextClock.lastUpdatedTurn = Math.max(0, criteria.beforeTurn - 1);
-            if (nextClock.lastMessageId && targetMsgIds.has(nextClock.lastMessageId)) nextClock.lastMessageId = '';
-        } else if (criteria.afterTurn !== null && nextClock.lastUpdatedTurn > criteria.afterTurn) {
-            nextClock.lastUpdatedTurn = Math.max(0, criteria.afterTurn);
-        }
-        if (criteria.beforeFloor !== null) {
-            nextClock.lastUpdatedFloor = Math.max(0, criteria.beforeFloor - 1);
-        } else if (criteria.afterFloor !== null && nextClock.lastUpdatedFloor > criteria.afterFloor) {
-            nextClock.lastUpdatedFloor = Math.max(0, criteria.afterFloor);
-        }
-        if (criteria.targetMsgId && nextClock.lastMessageId === criteria.targetMsgId) {
-            nextClock.lastMessageId = '';
-        }
-
-        const remainingSnaps = snaps.filter(s => matchesSnapshotBefore(s, criteria)).map(s => {
-            const copy = cloneValue(C, s);
-            if (copy && copy.state && typeof copy.state === 'object') copy.state.snapshots = [];
-            return copy;
-        });
+        const nextPercepts = base.percepts.filter(p => !shouldRemoveByBoundary(p.sourceTurn, p.sourceMessageId, removeOpts))
+            .map(p => p.delivered && !keep({ turn: p.deliveredTurn, floor: p.deliveredFloor })
+                ? { ...p, delivered: false, deliveredTurn: 0, deliveredFloor: 0 } : p);
+        const nextDeliveredKeys = nextPercepts.filter(p => p.delivered).map(p => p.dedupeKey);
+        const reports = (base.reports || []).filter(keep);
+        const last = reports[reports.length - 1] || base.resume;
+        const nextClock = rewind ? C.createEmptyClock({
+            lastUpdatedTurn: last?.turn ?? Math.min(current.turn, maxTurn),
+            lastUpdatedFloor: last?.floor ?? Math.min(current.floor, exactFloor ?? Infinity,
+                criteria.beforeFloor === null ? Infinity : criteria.beforeFloor - 1, ...discarded.map(n => n.floor - 1)),
+            lastMessageId: last?.messageId
+        }) : base.clock;
 
         return C.normalizeLedger({
             version: C.CONTRACT_VERSION,
             scopeId: base.scopeId,
             clock: nextClock,
             player: nextPlayer,
-            spaces: cloneValue(C, base.spaces),
+            resume: base.resume,
+            reports,
+            spaces: rewind ? {} : base.spaces,
             entities: nextEntities,
             threads: nextThreads,
             worldFacts: nextWorldFacts,
             eventsLog: nextEventsLog,
             percepts: nextPercepts,
-            deliveredKeys: nextDeliveredKeys,
-            cooldowns: cloneValue(C, base.cooldowns),
-            snapshots: remainingSnaps,
-            stats: cloneValue(C, base.stats)
+            deliveredKeys: rewind ? nextDeliveredKeys : base.deliveredKeys,
+            cooldowns: rewind ? {} : base.cooldowns,
+            snapshots: [],
+            stats: rewind ? {} : base.stats
         }, base.scopeId);
     };
 
@@ -1024,7 +1006,6 @@
 
         const storageKey = C.STORAGE_KEY || 'living_world';
         const memoryStore = new Map();
-        const cache = new Map();
 
         const makeState = () => {
             const base = {
@@ -1068,28 +1049,21 @@
 
         const storageRead = async (scope) => {
             if (storage && typeof storage.getScopedStoredValue === 'function') {
-                try {
-                    const value = await storage.getScopedStoredValue(storageKey, scope);
-                    if (value !== undefined && value !== null) return value;
-                } catch (err) {
-                    state.error = toStr(C, err?.message || err, 200);
-                    return memoryStore.has(scope) ? cloneValue(C, memoryStore.get(scope)) : null;
-                }
+                return storage.getScopedStoredValue(storageKey, scope);
             }
             return memoryStore.has(scope) ? cloneValue(C, memoryStore.get(scope)) : null;
         };
 
         const storageWrite = async (scope, value) => {
             const snapshot = cloneValue(C, value);
-            memoryStore.set(scope, snapshot);
             if (storage && typeof storage.setScopedStoredValue === 'function') {
                 try {
                     await storage.setScopedStoredValue(storageKey, scope, snapshot);
-                    return { ok: true, error: '' };
                 } catch (err) {
                     return { ok: false, error: toStr(C, err?.message || err, 200) };
                 }
             }
+            if (!storage?.getScopedStoredValue) memoryStore.set(scope, snapshot);
             return { ok: true, error: '' };
         };
 
@@ -1129,24 +1103,28 @@
             state.loaded = false;
             state.error = '';
             if (prevScope !== targetScope) {
-                state.ledger = cache.has(targetScope)
-                    ? cloneValue(C, cache.get(targetScope))
-                    : C.createEmptyLedger(targetScope);
+                state.lastSavedAt = 0;
+                state.ledger = C.createEmptyLedger(targetScope);
             }
+            if (!targetScope) return false;
 
             // 等待在途串行写入完成，再读最新存储
             await writeQueue;
             if (ticket !== epoch || state.scopeId !== targetScope) return false;
 
-            const saved = await storageRead(targetScope);
+            let saved;
+            try {
+                saved = await storageRead(targetScope);
+            } catch (err) {
+                if (!isStaleTicket(targetScope, ticket)) {
+                    state.error = toStr(C, err?.message || err, 200) || 'load_failed';
+                    emitChange('error');
+                }
+                return false;
+            }
             if (ticket !== epoch || state.scopeId !== targetScope) return false;
 
-            const normalized = saved
-                ? C.normalizeLedger(saved, targetScope)
-                : (cache.has(targetScope) ? C.normalizeLedger(cache.get(targetScope), targetScope) : C.createEmptyLedger(targetScope));
-            normalized.scopeId = targetScope;
-            cache.set(targetScope, cloneValue(C, normalized));
-            state.ledger = normalized;
+            state.ledger = C.normalizeLedger(saved, targetScope);
             state.loaded = true;
             state.version += 1;
             emitChange('load');
@@ -1155,10 +1133,9 @@
 
         // 若在途 load 尚未完成，也不把未落盘的缓存写回去；等待队列顺序执行
         const persist = async () => {
-            const targetScope = state.scopeId || normalizeScope();
+            const targetScope = state.scopeId;
+            if (!state.loaded || !targetScope || state.ledger?.scopeId !== targetScope) return false;
             const payload = cloneValue(C, state.ledger);
-            payload.scopeId = targetScope;
-            cache.set(targetScope, cloneValue(C, payload));
             const ticketScope = state.scopeId;
             const ticketEpoch = epoch;
             return enqueueWrite(async () => {
@@ -1181,109 +1158,85 @@
 
         const resetScope = async (scopeId) => {
             const targetScope = normalizeScope(scopeId);
-            cache.delete(targetScope);
+            if (!targetScope) return false;
             const isCurrent = targetScope === state.scopeId || (!state.scopeId && targetScope === normalizeScope());
             if (isCurrent) {
                 epoch += 1;
+                state.lastSavedAt = 0;
                 state.scopeId = targetScope;
                 state.ledger = C.createEmptyLedger(targetScope);
                 state.loaded = true;
                 state.version += 1;
                 state.error = '';
             }
+            const ticket = epoch;
             const res = await enqueueWrite(() => storageDelete(targetScope));
-            if (!res.ok && isCurrent) {
-                state.error = res.error || 'delete_failed';
+            if (isCurrent && !isStaleTicket(targetScope, ticket)) {
+                if (!res.ok) state.error = res.error || 'delete_failed';
+                emitChange(res.ok ? 'reset' : 'error');
             }
-            if (isCurrent) emitChange('reset');
             return res.ok;
         };
 
         const deleteScope = async (scopeId) => {
             const targetScope = normalizeScope(scopeId);
             if (!targetScope) return false;
-            cache.delete(targetScope);
             const isCurrent = targetScope === state.scopeId;
-            // 若在途 load 尚未完成或作用域未匹配，不破坏无关 scope，但清理目标 cache 与 storage
+            // 清理目标 storage，不破坏无关 scope。
             if (isCurrent) {
                 epoch += 1;
+                state.lastSavedAt = 0;
                 state.ledger = C.createEmptyLedger(targetScope);
                 state.loaded = false;
                 state.version += 1;
                 state.error = '';
             }
+            const ticket = epoch;
             const res = await enqueueWrite(() => storageDelete(targetScope));
-            if (!res.ok && isCurrent) {
-                state.error = res.error || 'delete_failed';
+            if (isCurrent && !isStaleTicket(targetScope, ticket)) {
+                if (!res.ok) state.error = res.error || 'delete_failed';
+                emitChange(res.ok ? 'delete' : 'error');
             }
-            if (isCurrent) emitChange('delete');
             return res.ok;
         };
 
         const forkScope = async (sourceScopeId, targetScopeId, rollbackOpts = null) => {
             const srcScope = normalizeScope(sourceScopeId);
             const dstScope = normalizeScope(targetScopeId);
-            if (!dstScope) return null;
-
-            await writeQueue;
-            let sourceLedger = null;
-            if (srcScope === state.scopeId && state.loaded) {
-                sourceLedger = cloneValue(C, state.ledger);
-            } else if (cache.has(srcScope)) {
-                sourceLedger = cloneValue(C, cache.get(srcScope));
-            } else {
-                const raw = await storageRead(srcScope);
-                sourceLedger = raw ? C.normalizeLedger(raw, srcScope) : C.createEmptyLedger(srcScope);
-            }
-
-            let forked = C.normalizeLedger(cloneValue(C, sourceLedger), dstScope);
-            forked.scopeId = dstScope;
-
-            if (rollbackOpts && typeof rollbackOpts === 'object') {
-                const hasUptoTurn = hasOwn(rollbackOpts, 'uptoTurn') && rollbackOpts.uptoTurn !== undefined && rollbackOpts.uptoTurn !== null;
-                const hasUptoFloor = hasOwn(rollbackOpts, 'uptoFloor') && rollbackOpts.uptoFloor !== undefined && rollbackOpts.uptoFloor !== null;
-                const hasUptoMsg = hasOwn(rollbackOpts, 'uptoMessageId') && rollbackOpts.uptoMessageId;
-                if (hasUptoTurn || hasUptoFloor || hasUptoMsg) {
-                    const rbTarget = {};
-                    if (hasUptoTurn) rbTarget.turn = rollbackOpts.uptoTurn;
-                    if (hasUptoFloor) rbTarget.floor = rollbackOpts.uptoFloor;
-                    if (hasUptoMsg) {
-                        // fork 的 uptoMessageId 表示「包含该消息为止」的状态，优先命中该消息快照
-                        const targetMsgId = toStr(C, rollbackOpts.uptoMessageId, 80);
-                        const snaps = forked.snapshots.filter(s => s && s.state);
-                        const hitIdx = snaps.findIndex(s => s.messageId === targetMsgId);
-                        if (hitIdx >= 0) {
-                            const hit = snaps[hitIdx];
-                            const restored = C.normalizeLedger(cloneValue(C, hit.state), dstScope);
-                            restored.snapshots = snaps.slice(0, hitIdx + 1).map(s => {
-                                const copy = cloneValue(C, s);
-                                if (copy && copy.state && typeof copy.state === 'object') copy.state.snapshots = [];
-                                return copy;
-                            });
-                            restored.scopeId = dstScope;
-                            forked = restored;
-                        } else if (hasUptoTurn || hasUptoFloor) {
-                            forked = rollbackTo(forked, rbTarget, C);
-                        } else {
-                            // 无匹配快照且未指定 turn/floor：保持源状态（不做误回滚），并确保 scopeId 隔离
-                            forked.scopeId = dstScope;
+            if (!srcScope || !dstScope || srcScope === dstScope) return null;
+            const ticket = epoch;
+            const source = srcScope === state.scopeId && state.loaded ? cloneValue(C, state.ledger) : null;
+            // 先占写队列位置再读源分支，避免稍后的 delete/load 抢在 fork 写入之前完成。
+            return enqueueWrite(async () => {
+                try {
+                    let forked = C.normalizeLedger(source || await storageRead(srcScope), dstScope);
+                    const id = toStr(C, rollbackOpts?.uptoMessageId, 80);
+                    let turn = toIntOrNull(rollbackOpts?.uptoTurn);
+                    let floor = toIntOrNull(rollbackOpts?.uptoFloor);
+                    if (id) {
+                        const hit = timeline(forked).find(n => n.messageId === id);
+                        if (hit) floor = Math.min(floor ?? Infinity, hit.floor);
+                        else if (turn === null && floor === null) {
+                            turn = turnForMessage(forked, id);
+                            if (turn === null) return null;
                         }
-                    } else {
-                        forked = rollbackTo(forked, rbTarget, C);
                     }
-                    forked.scopeId = dstScope;
+                    if (turn !== null || floor !== null) forked = rollbackTo(forked, { turn, floor }, C);
+                    forked.snapshots = forked.snapshots.filter(s => s.state).map(s => {
+                        const snapshot = { ...s.state, scopeId: dstScope, snapshots: [] };
+                        return { ...s, state: snapshot, hash: C.stableHash(snapshot) };
+                    });
+                    const res = await storageWrite(dstScope, forked);
+                    if (!res.ok) throw new Error(res.error || 'fork_persist_failed');
+                    return forked;
+                } catch (err) {
+                    if (!isStaleTicket(srcScope, ticket)) {
+                        state.error = toStr(C, err?.message || err, 200) || 'fork_failed';
+                        emitChange('error');
+                    }
+                    return null;
                 }
-            }
-
-            // 深度克隆确保分支之间无共享引用
-            const isolated = cloneValue(C, forked);
-            isolated.scopeId = dstScope;
-            cache.set(dstScope, cloneValue(C, isolated));
-            await enqueueWrite(async () => {
-                const res = await storageWrite(dstScope, isolated);
-                if (!res.ok) state.error = res.error || 'fork_persist_failed';
             });
-            return isolated;
         };
 
         return Object.freeze({

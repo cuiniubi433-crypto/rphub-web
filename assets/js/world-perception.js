@@ -63,6 +63,7 @@
     const INTERNAL_VERB_RE = /(?:她|他|它|对方|母亲|父亲|妈妈|爸爸|姐姐|哥哥|弟弟|妹妹|朋友|陌生人)\s*(?:内心|心里|心中|暗自|暗暗|其实|心想|觉得|认为|怀疑|担心|害怕|焦虑|嫉妒|后悔|盘算|打算|决定|企图)/;
 
     const round2 = (n) => Math.round(n * 100) / 100;
+    const minuteOrNull = value => Number.isFinite(value) ? Math.trunc(value) : null;
 
     const getSpaces = (ledger) => (ledger && ledger.spaces && typeof ledger.spaces === 'object' ? ledger.spaces : {});
     const getEntities = (ledger) => (ledger && ledger.entities && typeof ledger.entities === 'object' ? ledger.entities : {});
@@ -271,7 +272,7 @@
 
     const buildUndirectedAdjacency = (ledger) => {
         const spaces = getSpaces(ledger);
-        const adj = {};
+        const adj = Object.create(null);
         const ensure = (id) => {
             if (!adj[id]) adj[id] = [];
             return adj[id];
@@ -715,6 +716,7 @@
 
         const direct = findDirectEdgeUndirected(ledger, observerLocationId, targetLocationId);
         if (direct) {
+            if (direct.exit.travelMinutes > 3) return { visible: false, clarity: 'none' };
             if ((direct.spaceA && direct.spaceA.curtainClosed === true) ||
                 (direct.spaceB && direct.spaceB.curtainClosed === true)) {
                 return { visible: false, clarity: 'none' };
@@ -780,7 +782,7 @@
         }
 
         const isPlayer = entityId === 'player';
-        const target = isPlayer ? nextLedger.player : (nextLedger.entities && nextLedger.entities[entityId]);
+        const target = getEntity(nextLedger, entityId);
         if (!target || typeof target !== 'object') {
             return { ledger: nextLedger, added: false, reason: 'unknown_entity' };
         }
@@ -820,9 +822,7 @@
             id: C.makeId('fact', C.stableHash(`${entityId}|${source}|${text}`)),
             text,
             source,
-            at: Number.isFinite(Number(nextLedger.clock && nextLedger.clock.storyMinutes))
-                ? Math.trunc(Number(nextLedger.clock.storyMinutes))
-                : null,
+            at: minuteOrNull(nextLedger.clock?.storyMinutes),
             messageId,
             turn: effectiveTurn,
             verified: true
@@ -839,6 +839,13 @@
         if (!raw) return { text: '', stripped: false };
         let working = String(raw).replace(/\r\n/g, '\n').trim();
         let stripped = false;
+
+        // 独立标签后的正文也属于隐藏段，不能只去掉标签后放行其内容。
+        const hiddenStart = working.search(/(?:【|\[|<)\s*(?:隐藏|秘密|内心|心理|后台|动机|OS\b|think\b|hidden\b|private\b)|(?:隐藏(?:心理|动机|信息|内容|事实)?|幕后|秘密|动机|心理(?:描写|活动)?|内心(?:独白|OS|想法)?|后台(?:备注)?|hidden|private)\s*[:：]/i);
+        if (hiddenStart >= 0) {
+            working = working.slice(0, hiddenStart);
+            stripped = true;
+        }
 
         const bracketReplaced = working.replace(SPOILER_BRACKET_RE, (full, g1, g2, g3, g4) => {
             const inner = g1 || g2 || g3 || g4 || '';
@@ -965,7 +972,7 @@
             : {
                 id: C.str(fields.id, 64) || C.makeId('prc', C.stableHash(`${fields.at ?? ''}|${fields.channel}|${fields.sourceId}|empty`)),
                 dedupeKey: C.str(fields.dedupeKey, 96) || C.stableHash(`${fields.locationId}|${fields.channel}|${fields.sourceId}|${ev.id || ''}`),
-                at: Number.isFinite(Number(fields.at)) ? Math.trunc(Number(fields.at)) : null,
+                at: minuteOrNull(fields.at),
                 channel: C.oneOf(fields.channel, C.PERCEPT_CHANNELS, 'physical'),
                 stage: C.oneOf(fields.stage, C.PERCEPT_STAGES, 'occurred'),
                 locationId: C.str(fields.locationId, 64),
@@ -1004,12 +1011,9 @@
         const eventLoc = C.str(worldEvent.locationId, 64) || (sourceEntity && sourceEntity.locationId ? String(sourceEntity.locationId) : '');
         const channel = C.oneOf(worldEvent.channel, C.PERCEPT_CHANNELS, 'physical');
         const intensity = C.clampInt(worldEvent.intensity, 1, 5, 2);
-        const at = Number.isFinite(Number(worldEvent.at))
-            ? Math.trunc(Number(worldEvent.at))
-            : (Number.isFinite(Number(ledger && ledger.clock && ledger.clock.storyMinutes)) ? Math.trunc(Number(ledger.clock.storyMinutes)) : null);
-        const isKnocking = worldEvent.isKnocking === true || KNOCK_REGEX.test(`${worldEvent.perceptText || ''} ${worldEvent.text || ''}`);
-        const hasExplicitPercept = Boolean(C.str(worldEvent.perceptText, C.DEFAULT_BUDGET.maxPerceptChars * 2));
-        if (worldEvent.visibility === 'hidden' && !hasExplicitPercept) {
+        const at = minuteOrNull(worldEvent.at) ?? minuteOrNull(ledger?.clock?.storyMinutes);
+        const hasExplicitPercept = typeof worldEvent.perceptText === 'string' && Boolean(worldEvent.perceptText.trim());
+        if (/^(hidden|private|secret|internal)$/i.test(C.str(worldEvent.visibility, 24)) && !hasExplicitPercept) {
             const baseHidden = {
                 id: worldEvent.id ? C.makeId('prc', C.stableHash(`ev|${worldEvent.id}|${channel}`)) : '',
                 dedupeKey: worldEvent.dedupeKey || C.stableHash(`${eventLoc}|${channel}|${sourceId}|${worldEvent.id || worldEvent.text}`),
@@ -1035,6 +1039,7 @@
         }
 
         const sanitized = sanitizePerceptText(worldEvent, options);
+        const isKnocking = worldEvent.isKnocking === true || KNOCK_REGEX.test(sanitized.text);
         const baseFields = {
             id: worldEvent.id ? C.makeId('prc', C.stableHash(`ev|${worldEvent.id}|${channel}`)) : '',
             dedupeKey: worldEvent.dedupeKey || C.stableHash(`${eventLoc}|${channel}|${sourceId}|${worldEvent.id || sanitized.text || worldEvent.text}`),
@@ -1076,7 +1081,7 @@
             } else {
                 const hasEntitySender = Boolean(sourceId && getEntity(ledger, sourceId));
                 let dig;
-                if (hasEntitySender) {
+                if (hasEntitySender || (sourceId && !['system', 'world'].includes(sourceId))) {
                     dig = checkDigitalReachability(ledger, {
                         entityId: sourceId,
                         targetId: 'player',
@@ -1176,7 +1181,9 @@
                 }
             }
         } else if (channel === 'physical' || channel === 'touch') {
-            if (eventLoc && playerLoc && eventLoc === playerLoc) {
+            if (channel === 'touch' && worldEvent.targetId && worldEvent.targetId !== 'player') {
+                reason = 'not_target';
+            } else if (eventLoc && playerLoc && eventLoc === playerLoc) {
                 if (channel === 'touch') {
                     if (player && player.sleeping === true) {
                         perceivable = true;
@@ -1343,17 +1350,21 @@
     };
 
     // 8. 构造主笔模型可见感知块（绝不注入隐藏账本全文）
-    const buildMainPromptBlock = (ledger, options = {}) => {
+    const buildMainPromptDelivery = (ledger, options = {}) => {
         const percepts = Array.isArray(ledger && ledger.percepts) ? ledger.percepts : [];
+        const delivered = new Set(listOf(ledger?.deliveredKeys));
         const safePercepts = [];
         for (const p of percepts) {
-            if (!p || typeof p !== 'object' || p.spoilerFree === false) continue;
+            if (!p || typeof p.text !== 'string' || p.spoilerFree === false || p.perceivable === false || delivered.has(p.dedupeKey)) continue;
+            if (/^(hidden|private|secret|internal)$/i.test(C.str(p.visibility, 24))) continue;
+            if (Number.isFinite(p.at) && Number.isFinite(ledger?.clock?.storyMinutes) && p.at > ledger.clock.storyMinutes) continue;
             const check = sanitizePerceptText({ perceptText: p.text, text: p.text }, { strictCheckOnly: true });
             if (!check.spoilerFree || !check.text) continue;
             safePercepts.push(check.text === p.text ? p : Object.assign({}, p, { text: check.text, spoilerFree: true }));
         }
-        return C.buildVisiblePerceptBlock(safePercepts, options);
+        return C.buildVisiblePerceptDelivery(safePercepts, options);
     };
+    const buildMainPromptBlock = (ledger, options) => buildMainPromptDelivery(ledger, options).block;
 
     return Object.freeze({
         checkPhysicalReachability,
@@ -1363,6 +1374,7 @@
         applyKnowledgeTransfer,
         filterEventToPercept,
         filterEventsToPercepts,
+        buildMainPromptDelivery,
         buildMainPromptBlock
     });
 });
