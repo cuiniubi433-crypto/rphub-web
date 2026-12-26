@@ -5,6 +5,10 @@
   if (params.get('mojanEmbed') !== '1') return;
 
   const TOKEN = params.get('mojanToken') || '';
+  const PARENT_ORIGIN = (() => {
+    try { return document.referrer ? new URL(document.referrer).origin : location.origin; } catch { return '*'; }
+  })();
+  const SAFE_ORIGIN = (PARENT_ORIGIN && PARENT_ORIGIN !== 'null') ? PARENT_ORIGIN : '*';
   const REVISION = window.__MOJAN_RPHUB_REVISION__ || '';
   let compactMode = params.get('mojanCompact') !== '0';
   let vm = null;
@@ -12,9 +16,10 @@
   let lastStateSig = '';
   let currentProjectTag = '';
 
+  const unwrap = v => (v && typeof v === 'object' && v.__v_isRef === true ? v.value : v);
   const post = (type, payload) => {
     try {
-      window.parent.postMessage(Object.assign({ type, token: TOKEN, revision: REVISION }, payload || {}), '*');
+      window.parent.postMessage(Object.assign({ type, token: TOKEN, revision: REVISION }, payload || {}), SAFE_ORIGIN);
     } catch (_) {}
   };
 
@@ -73,13 +78,25 @@
       const normUi = typeof window.normalizeUiTemplate === 'function'
         ? (t => window.normalizeUiTemplate(Object.assign({}, t, { id: t.id || uuid(), scope: 'character' })))
         : (t => Object.assign({}, t, { id: t.id || uuid(), scope: 'character' }));
+      const hasExplicitName = imported.hasExplicitName !== undefined
+        ? Boolean(imported.hasExplicitName)
+        : Boolean(String(rawCard?.data?.name || rawCard?.data?.char_name || rawCard?.name || rawCard?.char_name || '').trim());
       return {
         name: imported.name || '未命名角色',
+        hasExplicitName,
         description: imported.description || '',
         first_mes: imported.first_mes || '',
         avatar: avatarUrl || '',
         personality: imported.personality || '',
+        scenario: imported.scenario || '',
+        mes_example: imported.mes_example || '',
         creator_notes: imported.creator_notes || '',
+        tags: Array.isArray(imported.tags) ? imported.tags : [],
+        alternate_greetings: Array.isArray(imported.alternate_greetings) ? imported.alternate_greetings : [],
+        system_prompt: imported.system_prompt || '',
+        post_history_instructions: imported.post_history_instructions || '',
+        creator: imported.creator || '',
+        character_version: imported.character_version || '',
         worldInfo: (imported.worldInfoEntries || []).map(normWi).filter(e => e.scope !== 'global'),
         regexScripts: (imported.regexScripts || []).map(normRx).filter(s => s.scope !== 'global'),
         uiTemplates: (imported.uiTemplates || []).map(normUi)
@@ -89,14 +106,24 @@
     const book = d.character_book?.entries || [];
     const ext = d.extensions || {};
     const rx = Array.isArray(ext.regex_scripts) ? ext.regex_scripts : [];
-    const ui = Array.isArray(ext.rp_hub_ui_templates) ? ext.rp_hub_ui_templates : [];
+    const ui = Array.isArray(d.uiTemplates) && d.uiTemplates.length ? d.uiTemplates : (Array.isArray(ext.rp_hub_ui_templates) ? ext.rp_hub_ui_templates : []);
+    const rawFallbackName = String(d.name || d.char_name || rawCard?.name || rawCard?.char_name || '').trim();
     return {
-      name: d.name || '未命名角色',
+      name: rawFallbackName || '未命名角色',
+      hasExplicitName: Boolean(rawFallbackName),
       description: d.description || '',
       first_mes: d.first_mes || '',
       avatar: avatarUrl || '',
       personality: d.personality || '',
+      scenario: d.scenario || '',
+      mes_example: d.mes_example || '',
       creator_notes: d.creator_notes || '',
+      tags: Array.isArray(d.tags) ? d.tags : [],
+      alternate_greetings: Array.isArray(d.alternate_greetings) ? d.alternate_greetings : [],
+      system_prompt: d.system_prompt || '',
+      post_history_instructions: d.post_history_instructions || '',
+      creator: d.creator || '',
+      character_version: d.character_version || '',
       worldInfo: book.map(e => Object.assign({}, e, { scope: 'character' })),
       regexScripts: rx.map(s => Object.assign({}, s, { scope: 'character' })),
       uiTemplates: ui.map(t => Object.assign({}, t, { id: t.id || uuid(), scope: 'character' }))
@@ -129,23 +156,39 @@
     const tag = 'mojan:' + projectId;
     currentProjectTag = tag;
     const parsed = parseCardForRphub(rawCard, payload.avatar || '');
-    const list = vm.characters;
+    const list = unwrap(vm.characters);
+    const curChar = unwrap(vm.currentCharacter);
+    const chatArr = unwrap(vm.chatHistory);
     let idx = list.findIndex(c => c && c.mojanProjectId === tag);
-    const isSameActive = idx >= 0 && vm.currentCharacter && vm.currentCharacter.mojanProjectId === tag;
+    const isSameActive = idx >= 0 && curChar && curChar.mojanProjectId === tag;
 
     if (idx >= 0) {
       const target = list[idx];
-      target.name = parsed.name;
+      const existingName = String(target.name || '').trim();
+      const incomingName = String(parsed.name || '').trim();
+      const incomingIsPlaceholderUnknown = incomingName.toLowerCase() === 'unknown';
+      const existingIsRealName = Boolean(existingName && existingName.toLowerCase() !== 'unknown');
+      if (parsed.hasExplicitName && incomingName && !(incomingIsPlaceholderUnknown && existingIsRealName)) {
+        target.name = incomingName;
+      }
       target.description = parsed.description;
       target.first_mes = parsed.first_mes;
       target.personality = parsed.personality;
+      target.scenario = parsed.scenario;
+      target.mes_example = parsed.mes_example;
       target.creator_notes = parsed.creator_notes;
+      target.tags = parsed.tags;
+      target.alternate_greetings = parsed.alternate_greetings;
+      target.system_prompt = parsed.system_prompt;
+      target.post_history_instructions = parsed.post_history_instructions;
+      target.creator = parsed.creator;
+      target.character_version = parsed.character_version;
       if (parsed.avatar) target.avatar = parsed.avatar;
       target.worldInfo = parsed.worldInfo;
       target.regexScripts = parsed.regexScripts;
       target.uiTemplates = parsed.uiTemplates;
-      if (isSameActive && Array.isArray(vm.chatHistory) && vm.chatHistory.length === 1 && vm.chatHistory[0]?.role === 'assistant' && parsed.first_mes) {
-        vm.chatHistory[0].content = parsed.first_mes;
+      if (isSameActive && Array.isArray(chatArr) && chatArr.length === 1 && chatArr[0]?.role === 'assistant' && parsed.first_mes) {
+        chatArr[0].content = parsed.first_mes;
       }
       if (!isSameActive && typeof vm.selectCharacter === 'function') {
         await vm.selectCharacter(idx, false);
@@ -179,11 +222,17 @@
 
   async function resetCurrentChat(firstMesOverride) {
     if (!vm) return;
-    const firstMes = firstMesOverride != null ? firstMesOverride : (vm.currentCharacter?.first_mes || '');
-    if (Array.isArray(vm.chatHistory)) {
-      vm.chatHistory.splice(0, vm.chatHistory.length);
+    if (unwrap(vm.isGenerating)) {
+      post('MOJAN_RPHUB_NOTICE', { message: 'AI 正在生成中，请稍候再重置对话。' });
+      return;
+    }
+    const curChar = unwrap(vm.currentCharacter);
+    const chatArr = unwrap(vm.chatHistory);
+    const firstMes = firstMesOverride != null ? firstMesOverride : (curChar?.first_mes || '');
+    if (Array.isArray(chatArr)) {
+      chatArr.splice(0, chatArr.length);
       if (firstMes) {
-        vm.chatHistory.push({
+        chatArr.push({
           id: uuid(),
           role: 'assistant',
           content: firstMes,
@@ -191,16 +240,17 @@
         });
       }
     }
-    post('MOJAN_RPHUB_RESET_DONE', { count: Array.isArray(vm.chatHistory) ? vm.chatHistory.length : 0 });
+    post('MOJAN_RPHUB_RESET_DONE', { count: Array.isArray(chatArr) ? chatArr.length : 0 });
     pushState(true);
   }
 
   async function regenerateLast() {
-    if (!vm || typeof vm.regenerateMessage !== 'function' || !Array.isArray(vm.chatHistory)) return;
-    if (vm.isGenerating) return;
+    const chatArr = unwrap(vm?.chatHistory);
+    if (!vm || typeof vm.regenerateMessage !== 'function' || !Array.isArray(chatArr)) return;
+    if (unwrap(vm.isGenerating)) return;
     let idx = -1;
-    for (let i = vm.chatHistory.length - 1; i >= 0; i--) {
-      if (vm.chatHistory[i]?.role === 'assistant') { idx = i; break; }
+    for (let i = chatArr.length - 1; i >= 0; i--) {
+      if (chatArr[i]?.role === 'assistant') { idx = i; break; }
     }
     if (idx <= 0) {
       post('MOJAN_RPHUB_NOTICE', { message: '请先发一条消息，再重抽 AI 回复。' });
@@ -212,12 +262,12 @@
 
   function snapshotState() {
     if (!vm) return null;
-    const rawMsgs = Array.isArray(vm.chatHistory) ? vm.chatHistory : [];
+    const rawMsgs = Array.isArray(unwrap(vm.chatHistory)) ? unwrap(vm.chatHistory) : [];
     const messages = rawMsgs.slice(-12).map(m => ({
       role: m?.role || 'assistant',
       content: String(m?.content || '').slice(0, 4000)
     }));
-    const rawWi = Array.isArray(vm.lastTriggeredWorldInfos) ? vm.lastTriggeredWorldInfos : [];
+    const rawWi = Array.isArray(unwrap(vm.lastTriggeredWorldInfos)) ? unwrap(vm.lastTriggeredWorldInfos) : [];
     const triggered = rawWi.map(w => ({
       name: String(w?.comment || w?.title || w?.name || w?.entry?.comment || '未命名条目'),
       constant: !!(w?.constant || w?.entry?.constant),
@@ -225,11 +275,12 @@
       chars: String(w?.content || w?.entry?.content || '').length,
       position: String(w?.position || w?.entry?.position || '')
     }));
+    const curChar = unwrap(vm.currentCharacter);
     return {
-      characterName: String(vm.currentCharacter?.name || ''),
+      characterName: String(curChar?.name || ''),
       totalMessages: rawMsgs.length,
-      isGenerating: !!vm.isGenerating,
-      lastContextTotalLength: Number(vm.lastContextTotalLength || 0),
+      isGenerating: !!unwrap(vm.isGenerating),
+      lastContextTotalLength: Number(unwrap(vm.lastContextTotalLength) || 0),
       triggered,
       messages
     };
@@ -245,9 +296,10 @@
   }
 
   window.addEventListener('message', async (event) => {
+    if (PARENT_ORIGIN !== '*' && PARENT_ORIGIN !== 'null' && event.origin && event.origin !== 'null' && event.origin !== PARENT_ORIGIN) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
-    if (TOKEN && data.token !== TOKEN) return;
+    if (!TOKEN || data.token !== TOKEN) return;
     if (!vm) vm = getVm();
     if (!vm) {
       if (data.type === 'MOJAN_RPHUB_PING') post('MOJAN_RPHUB_NOTICE', { message: 'RP-Hub 仍在初始化，请稍候几秒再试' });

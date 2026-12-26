@@ -643,7 +643,8 @@
                 && mergeRoleSet.has(nextMessage.role)
                 && previous._preventContextMerge !== true
                 && nextMessage._preventContextMerge !== true) {
-                previous.content = [previous.content, nextMessage.content].filter(Boolean).join('\n\n');
+                if (nextMessage.content) previous.content = previous.content
+                    ? previous.content + '\n\n' + nextMessage.content : nextMessage.content;
                 if (!previous.name && nextMessage.name) previous.name = nextMessage.name;
                 if (Number.isFinite(nextMessage._contextFloor)) {
                     previous._contextFloor = Number.isFinite(previous._contextFloor)
@@ -651,10 +652,9 @@
                         : nextMessage._contextFloor;
                 }
                 if (trackSources || previous._sourceIndexes || nextMessage._sourceIndexes) {
-                    previous._sourceIndexes = [
-                        ...(previous._sourceIndexes || []),
-                        ...(nextMessage._sourceIndexes || [])
-                    ];
+                    // toPlainContextMessage 已复制来源索引，无需每并入一段再复制整个前缀。
+                    if (!previous._sourceIndexes) previous._sourceIndexes = [];
+                    for (const source of nextMessage._sourceIndexes || []) previous._sourceIndexes.push(source);
                 }
                 if (previous._worldInfoEntries || nextMessage._worldInfoEntries) {
                     previous._worldInfoEntries = [
@@ -670,6 +670,22 @@
     };
 
     const postprocessContextMessages = (messages) => mergeConsecutiveRoleMessages(messages);
+
+    // 与 getPostprocessedChatMessages 的默认合并规则一致，但流式更新正文不会使计数失效。
+    const countChatFloors = (messages) => {
+        if (!Array.isArray(messages)) return 0;
+        let count = 0, previousRole = null, previousSeparate = false;
+        for (const message of messages) {
+            if (!message || typeof message !== 'object') continue;
+            const role = message.role;
+            if (role === 'system') continue;
+            const separate = message._preventContextMerge === true;
+            if (role !== previousRole || (role !== 'user' && role !== 'assistant') || separate || previousSeparate) count++;
+            previousRole = role;
+            previousSeparate = separate;
+        }
+        return count;
+    };
 
     const getPostprocessedChatMessages = (messages, options = {}) => {
         const { includeSystem = false } = options;
@@ -1009,17 +1025,13 @@
             .map(entry => `[${entry.comment || 'Entry'}]\n${entry.content}`)
             .join('\n\n');
         const findDepthIndex = (depth) => {
-            const reversedMessages = [...finalMessages].reverse();
             let countdown = depth;
-            let targetIndex = -1;
-            for (let index = 0; index < reversedMessages.length; index++) {
-                if (reversedMessages[index].role === 'user' || reversedMessages[index].role === 'assistant') countdown--;
-                if (countdown < 0) {
-                    targetIndex = reversedMessages.length - 1 - index;
-                    break;
-                }
+            for (let index = finalMessages.length - 1; index >= safeTargetLimit; index--) {
+                const role = finalMessages[index].role;
+                if (role === 'user' || role === 'assistant') countdown--;
+                if (countdown < 0) return index;
             }
-            return Math.max(targetIndex, safeTargetLimit);
+            return safeTargetLimit;
         };
 
         const depthEntries = groups.at_depth;
@@ -1032,9 +1044,14 @@
             });
         });
 
+        const lastOfRole = role => {
+            for (let i = finalMessages.length - 1; i >= 0; i--) {
+                if (finalMessages[i]?.role === role) return finalMessages[i];
+            }
+        };
         const userTopEntries = groups.user_top;
         if (userTopEntries.length > 0) {
-            const lastUserMessage = finalMessages.slice().reverse().find(message => message.role === 'user');
+            const lastUserMessage = lastOfRole('user');
             if (lastUserMessage) {
                 lastUserMessage.content = `${joinEntries(userTopEntries)}\n\n${lastUserMessage.content}`;
                 lastUserMessage._worldInfoEntries = [
@@ -1046,7 +1063,7 @@
 
         const assistantTopEntries = groups.assistant_top;
         if (assistantTopEntries.length > 0) {
-            const lastAssistantMessage = finalMessages.slice().reverse().find(message => message?.role === 'assistant');
+            const lastAssistantMessage = lastOfRole('assistant');
             if (lastAssistantMessage) {
                 lastAssistantMessage.content = `${joinEntries(assistantTopEntries)}\n\n${lastAssistantMessage.content}`;
                 lastAssistantMessage._worldInfoEntries = [
@@ -1062,6 +1079,7 @@
         appendEnhancedMemoryRecall,
         buildContextViewerState,
         buildConversationTurnSnapshot,
+        countChatFloors,
         escapeXmlAttribute,
         getConversationTurnAtIndexFromSnapshot,
         getPostprocessedChatMessages,
@@ -1090,7 +1108,8 @@
 
     const getConversationBodyLength = (history = []) => history.reduce((total, message) => {
         if (!['user', 'assistant'].includes(message?.role)) return total;
-        return total + window.RPHubUtils.parseCot(message.content || '').main.length;
+        const parse = window.RPHubUtils.parseMessage || (item => window.RPHubUtils.parseCot(item.content || ''));
+        return total + parse(message).main.length;
     }, 0);
 
     const formatStoryBranchWordCount = (count) => {

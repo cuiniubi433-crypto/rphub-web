@@ -21,6 +21,7 @@ const MAX_PARSE_COT_CACHE_ENTRY_CHARS = 120000;
 let parseCotCacheChars = 0;
 const parseCot = (text) => {
     if (!text) return { cot: '', rawCot: '', ranges: [], closingTags: '', main: '', isFinished: false };
+    if (!text.includes('<')) return { cot: '', rawCot: '', ranges: [], closingTags: '', main: text.trim(), isFinished: false };
     const cached = parseCotCache.get(text);
     if (cached) {
         parseCotCache.delete(text);
@@ -29,7 +30,8 @@ const parseCot = (text) => {
     }
 
     // 重复开标签仍属于分析；只有真正的闭合标签才能放行正文。
-    const tokens = /<(html|script|style|ui_template_updates)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|`[^`\r\n]*`|<\s*(\/?)\s*(thinking|think|cot)\s*>|<\/?[a-zA-Z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+    const tokens = /<(html|script|style|ui_template_updates)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|`[^`\r\n]*`|<\s*(\/?)\s*(thinking|think|thought|cot)(?:\b[^>]*)?>|<\/?[a-zA-Z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+    const ORPHAN_COT_MARKER_RE = /\[(?:情景意图分析|设定分析|信息边界|剧情规划|最终检查|记忆整理|变量更新分析)\]/;
     const openTags = [];
     const ranges = [];
     let blockStart = 0;
@@ -54,12 +56,17 @@ const parseCot = (text) => {
             } else if (openTags[openTags.length - 1] === tag) {
                 openTags.pop();
                 if (!openTags.length) ranges.push({ start: blockStart, end: match.index + match[0].length });
+            } else if (!openTags.length && !hasCot && mainContent.trim() && ORPHAN_COT_MARKER_RE.test(mainContent)) {
+                hasCot = true;
+                cotContent = mainContent.trim();
+                mainContent = '';
+                ranges.push({ start: 0, end: match.index + match[0].length });
             }
         }
         cursor = match.index + match[0].length;
     }
     // 流式拆开的标签暂不展示，下一段到达后会重新解析完整文本。
-    append(text.slice(cursor).replace(/<\s*\/?\s*(?:t|th|thi|thin|think|thinki|thinkin|thinking|c|co|cot)?\s*$/i, ''));
+    append(text.slice(cursor).replace(/<\s*\/?\s*(?:t|th|thi|thin|think|thinki|thinkin|thinking|tho|thou|thoug|though|thought|c|co|cot)?\s*$/i, ''));
 
     if (openTags.length) ranges.push({ start: blockStart, end: text.length });
     const rawCot = cotContent.trim();
@@ -79,6 +86,19 @@ const parseCot = (text) => {
         }
     }
     return result;
+};
+
+// 统计字数和组装上下文共用每层的解析结果，正文变化时只更新这一层。
+const messageParts = new WeakMap();
+const parseMessage = message => {
+    if (!message || typeof message !== 'object') return parseCot('');
+    const text = message.content || '';
+    const key = (typeof Vue !== 'undefined' && Vue.toRaw) ? Vue.toRaw(message) : message;
+    const cached = messageParts.get(key);
+    if (cached && cached.text === text) return cached.parts;
+    const parts = parseCot(text);
+    messageParts.set(key, { text, parts });
+    return parts;
 };
 
 // 后一个 image### 不能作为前一个标签的结尾。
@@ -272,6 +292,7 @@ window.RPHubUtils = {
     getToastIcon,
     normalizeApiUsage,
     parseCot,
+    parseMessage,
     stringifyErrorDetail
 };
 })();

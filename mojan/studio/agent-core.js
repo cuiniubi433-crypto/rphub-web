@@ -4,7 +4,7 @@
   const LIMITS = Object.freeze({ messages: 100, messageChars: 8000, storedMessageChars: 64000,
     tasks: 40, proposals: 40, contextChars: 16000, historyChars: 8000, summaryChars: 4000, inputChars: 3000,
     imagesPerMessage: 10, imageBytes: 8 * 1024 * 1024, sessionImageBytes: 200 * 1024 * 1024,
-    filesPerMessage: 10, fileChars: 100000, filesTotalChars: 150000 });
+    filesPerMessage: 10, fileChars: 250000, filesTotalChars: 400000 });
   const ROLES = ['user', 'assistant'];
   const TASK_STATES = ['queued', 'running', 'paused', 'completed', 'failed', 'cancelled', 'interrupted'];
   const PROPOSAL_STATES = ['pending', 'applied', 'rejected', 'stale'];
@@ -59,7 +59,7 @@
   // Prose labels are not UI actions. Only explicit model interaction tags create choices.
   function planChoices(){return null;}
   function cleanQuote(value,redact){if(!value||typeof value.content!=='string'||!value.content.trim())return null;return {messageId:cleanText(value.messageId,100,redact),content:cleanText(value.content,64000,redact)};}
-  function cleanPreviews(items,redact){return list(items).slice(0,3).filter(p=>p&&typeof p.html==='string'&&p.html.length<=100000).map(p=>({title:cleanText(p.title||'方案预览',100,redact),html:redactText(p.html,redact),...(['ui','card'].includes(p.kind)?{kind:p.kind}:{}),...(p.candidate&&typeof p.candidate.project==='string'&&typeof p.candidate.base==='string'&&p.candidate.base.length<=300000&&typeof p.candidate.css==='string'&&p.candidate.css.length<=30000?{candidate:{project:p.candidate.project,base:p.candidate.base,css:p.candidate.css}}:{})}));}
+  function cleanPreviews(items,redact){return list(items).slice(0,3).filter(p=>p&&typeof p.html==='string'&&p.html.length<=1200000).map(p=>({title:cleanText(p.title||'方案预览',100,redact),html:redactText(p.html,redact),...(['ui','card'].includes(p.kind)?{kind:p.kind}:{}),...(p.candidate&&typeof p.candidate.project==='string'&&typeof p.candidate.base==='string'&&p.candidate.base.length<=1200000&&typeof p.candidate.css==='string'&&p.candidate.css.length<=120000?{candidate:{project:p.candidate.project,base:p.candidate.base,css:p.candidate.css}}:{})}));}
   function streamingText(raw) { return String(raw||'').replace(/<lighthouse(?:_[a-z]*)?(?:>[\s\S]*)?$/,'').trimEnd(); }
   function messagesForStorage(messages, redact) {
     const result = [];
@@ -67,18 +67,56 @@
       if (!ROLES.includes(own(item, 'role'))) continue;
       const content = redactText(own(item, 'content'), redact);
       const images=item.role==='user'?cleanImages(own(item,'images'),redact):[],files=item.role==='user'?cleanFiles(own(item,'files'),redact):[],interaction=item.role==='assistant'?cleanInteraction(own(item,'interaction'),redact):null;
-      if (!content&&!images.length&&!interaction&&!(item.role==='assistant'&&item.pending===true)) continue;
+      if (!content&&!images.length&&!files.length&&!interaction&&!(item.role==='assistant'&&item.pending===true)) continue;
       result.push({ id: cleanText(own(item, 'id'), 100, redact), role: item.role, content,
-        createdAt: cleanText(own(item, 'createdAt'), 40, redact), ...(images.length?{images}:{}), ...(files.length?{files}:{}), ...(interaction?{interaction}:{}), ...(item.role==='assistant'&&item.failed===true?{failed:true}:{}), ...(item.role==='assistant'&&item.pending===true?{pending:true}:{}), ...(item.role==='assistant'&&item.review&&typeof item.review.kind==='string'?{review:{kind:cleanText(item.review.kind,20,redact),title:cleanText(item.review.title,100,redact),status:['open','confirmed','closed'].includes(item.review.status)?item.review.status:'closed',...(Array.isArray(item.review.authorization)?{authorization:item.review.authorization.filter(p=>typeof p==='string').slice(0,50).map(p=>cleanText(p,300,redact))}:{}),...(Array.isArray(item.review.paths)?{paths:item.review.paths.filter(p=>typeof p==='string').slice(0,50).map(p=>cleanText(p,300,redact))}:{}),...(typeof item.review.content==='string'?{content:cleanText(item.review.content,64000,redact)}:{})}}:{}), ...(item.role==='assistant'&&list(item.steps).length?{steps:list(item.steps).filter(x=>typeof x==='string').slice(-120).map(x=>cleanText(x,200,redact))}:{}), ...(cleanQuote(item.quote,redact)?{quote:cleanQuote(item.quote,redact)}:{}), ...(item.role==='assistant'?{previews:cleanPreviews(item.previews,redact)}:{})
+        createdAt: cleanText(own(item, 'createdAt'), 40, redact), ...(item.role==='user'&&item.steered===true?{steered:true}:{}), ...(images.length?{images}:{}), ...(files.length?{files}:{}), ...(interaction?{interaction}:{}), ...(item.role==='assistant'&&item.failed===true?{failed:true}:{}), ...(item.role==='assistant'&&item.pending===true?{pending:true}:{}), ...(item.role==='assistant'&&item.review&&typeof item.review.kind==='string'?{review:{kind:cleanText(item.review.kind,20,redact),title:cleanText(item.review.title,100,redact),status:['open','confirmed','closed'].includes(item.review.status)?item.review.status:'closed',...(Array.isArray(item.review.authorization)?{authorization:item.review.authorization.filter(p=>typeof p==='string').slice(0,50).map(p=>cleanText(p,300,redact))}:{}),...(Array.isArray(item.review.paths)?{paths:item.review.paths.filter(p=>typeof p==='string').slice(0,50).map(p=>cleanText(p,300,redact))}:{}),...(typeof item.review.content==='string'?{content:cleanText(item.review.content,64000,redact)}:{})}}:{}), ...(item.role==='assistant'&&list(item.steps).length?{steps:list(item.steps).filter(x=>typeof x==='string').slice(-120).map(x=>cleanText(x,200,redact))}:{}), ...(cleanQuote(item.quote,redact)?{quote:cleanQuote(item.quote,redact)}:{}), ...(item.role==='assistant'?{previews:cleanPreviews(item.previews,redact)}:{})
       ,...(item.role==='assistant'&&cleanUsage(item.usage)?{usage:cleanUsage(item.usage)}:{}),...(item.role==='assistant'&&typeof item.undoSnapshot==='string'&&item.undoSnapshot?{undoSnapshot:item.undoSnapshot.slice(0,200),undoChanged:item.undoChanged===true}:{}) });
     }
     return result;
+  }
+  function cleanArchives(rawArchives, redact) {
+    const out = [];
+    for (let i = 0; i < Math.min(20, list(rawArchives).length); i++) {
+      const item = rawArchives[i];
+      if (!item || typeof item !== 'object') continue;
+      const msgs = messagesForStorage(list(own(item, 'messages')).map(m => (m && typeof m === 'object' ? { ...m, images: [] } : m)), redact);
+      if (!msgs.length) continue;
+      out.push({
+        id: cleanText(own(item, 'id'), 100, redact) || ('arch-' + i),
+        title: cleanText(own(item, 'title'), 80, redact) || '归档对话',
+        archivedAt: cleanText(own(item, 'archivedAt'), 40, redact),
+        messageCount: msgs.length,
+        messages: msgs,
+        tasks: list(own(item, 'tasks')).slice(-15).map(t => {
+          let st = TASK_STATES.includes(own(t, 'status')) ? t.status : 'interrupted';
+          if (['queued', 'running', 'paused'].includes(st)) st = 'interrupted';
+          const progress = own(t, 'progress');
+          return {
+            id: cleanText(own(t, 'id'), 100, redact), kind: cleanText(own(t, 'kind'), 60, redact),
+            label: cleanText(own(t, 'label'), 200, redact), status: st,
+            progress: Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0,
+            message: cleanText(own(t, 'message'), 1000, redact), updatedAt: cleanText(own(t, 'updatedAt'), 40, redact),
+            stage: cleanText(own(t, 'stage'), 500, redact), completed: list(own(t, 'completed')).filter(x => typeof x === 'string').slice(0, 40).map(x => cleanText(x, 100, redact)),
+            effective: Number.isFinite(t?.effective) ? t.effective : 0, minimum: Number.isFinite(t?.minimum) ? t.minimum : 0,
+            requests: cleanText(own(t, 'requests'), 6000, redact), output: cleanText(own(t, 'output'), 16000, redact)
+          };
+        }),
+        proposals: list(own(item, 'proposals')).slice(-15).map(p => ({
+          id: cleanText(own(p, 'id'), 100, redact), summary: cleanText(own(p, 'summary'), 2000, redact),
+          status: own(p, 'status') === 'pending' ? 'stale' : (PROPOSAL_STATES.includes(own(p, 'status')) ? p.status : 'stale'),
+          createdAt: cleanText(own(p, 'createdAt'), 40, redact)
+        }))
+      });
+    }
+    return out;
   }
   function sanitizeSession(state, redact, reloaded) {
     const messages=messagesForStorage(own(state,'messages'),redact);
     if(messages.reduce((n,m)=>n+list(m.images).reduce((s,i)=>s+i.dataUrl.length*3/4,0),0)>LIMITS.sessionImageBytes)throw Error('会话图片已达到本机保存上限，请新建会话继续');
     return { version: 1,
       messages,
+      threadTitle: cleanText(own(state, 'threadTitle'), 80, redact),
+      archives: cleanArchives(own(state, 'archives'), redact),
       // Lets a retry continue after a failure or reload. Dropped rather than truncated, because a partial conversation misleads the model.
       resume: cleanResume(own(state, 'resume'),redact),
       conversation: cleanConversation(own(state,'conversation'),redact),
@@ -116,14 +154,40 @@
     if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,redactRecord(v,redact)]));
     return value;
   }
+  function stripOlderInlineImages(messages,keepTail=2){
+    if(!Array.isArray(messages))return;
+    const keepFrom=Math.max(0,messages.length-keepTail);
+    for(let i=0;i<keepFrom;i++){
+      const msg=messages[i];
+      if(msg&&Array.isArray(msg.content)){
+        msg.content=msg.content.map(part=>part?.type==='image_url'&&typeof part.image_url?.url==='string'&&part.image_url.url.startsWith('data:')?{type:'text',text:'[较早图片/截图已省去以节省本机存储，需要时可重新查看]'}:part);
+      }
+    }
+  }
   function cleanConversation(value,redact) {
     if(!value||!Array.isArray(value.messages)||value.messages[0]?.role!=='system')return null;
-    try{if(JSON.stringify(value).length>16000000)return null;return redactRecord(JSON.parse(JSON.stringify(value)),redact);}catch{return null;}
+    try{
+      const cloned=JSON.parse(JSON.stringify(value));
+      stripOlderInlineImages(cloned.messages,2);
+      if(JSON.stringify(cloned).length>16000000){
+        stripOlderInlineImages(cloned.messages,0);
+        if(JSON.stringify(cloned).length>16000000)return null;
+      }
+      return redactRecord(cloned,redact);
+    }catch{return null;}
   }
   function cleanResume(value,redact) {
     if (!value || typeof value.forUser !== 'string' || !Array.isArray(value.messages) || !value.messages.length) return null;
-    try { if (JSON.stringify(value).length > 16000000) return null; } catch { return null; }
-    return { forUser: value.forUser, directRequested:value.directRequested===true, approval: value.approval && typeof value.approval.kind === 'string' ? redactRecord(value.approval,redact) : null, discoveryCalls: Math.max(0,Number(value.discoveryCalls)||0), messages: redactRecord(value.messages,redact), reads: list(value.reads).filter(x => typeof x === 'string'), cardKey: String(value.cardKey || ''), startEntries: Number(value.startEntries) || 0, startChars: Number(value.startChars) || 0, spoken: list(value.spoken).filter(x => typeof x === 'string') };
+    try {
+      const clonedMsgs = JSON.parse(JSON.stringify(value.messages));
+      stripOlderInlineImages(clonedMsgs, 2);
+      let out = { forUser: value.forUser, directRequested:value.directRequested===true, approval: value.approval && typeof value.approval.kind === 'string' ? redactRecord(value.approval,redact) : null, discoveryCalls: Math.max(0,Number(value.discoveryCalls)||0), messages: redactRecord(clonedMsgs,redact), reads: list(value.reads).filter(x => typeof x === 'string'), cardKey: String(value.cardKey || ''), startEntries: Number(value.startEntries) || 0, startChars: Number(value.startChars) || 0, removedEntries: Math.max(0,Number(value.removedEntries)||0), ...(value.results&&typeof value.results==='object'?{results:value.results}:{}), spoken: list(value.spoken).filter(x => typeof x === 'string'), ...(typeof value.partial === 'string' && value.partial ? { partial: redactText(value.partial, redact) } : {}) };
+      if (JSON.stringify(out).length > 16000000) {
+        stripOlderInlineImages(out.messages, 0);
+        if (JSON.stringify(out).length > 16000000) return null;
+      }
+      return out;
+    } catch { return null; }
   }
   // Reads text files from a zip in the browser. Limits keep a bad archive from filling memory; other binary files are skipped.
   // With images:true, pictures come back as bytes in `images` (each up to 20 MB) instead of being skipped.
@@ -183,14 +247,14 @@ function cleanBuildSettings(s) {
         request.onsuccess = () => {
           const db = request.result;
           if (blocked || closed) { db.close(); reject(Error('Session store closed or blocked')); return; }
+          db.onclose = () => { connection = null; };
           db.onversionchange = () => { db.close(); connection = null; };
           resolve(db);
         };
       });
       return connection;
     };
-    async function transaction(projectId, mode, action) {
-      identifier(projectId, 'projectId');
+    async function runTxOnce(projectId, mode, action) {
       const db = await connect();
       return new Promise((resolve, reject) => {
         const tx = db.transaction('sessions', mode); let result;
@@ -201,6 +265,19 @@ function cleanBuildSettings(s) {
           request.onsuccess = () => { result = request.result; };
         } catch (error) { tx.abort(); reject(error); }
       });
+    }
+    async function transaction(projectId, mode, action) {
+      identifier(projectId, 'projectId');
+      try {
+        return await runTxOnce(projectId, mode, action);
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if ((err?.name === 'InvalidStateError' || /closing|closed/i.test(msg)) && !closed) {
+          connection = null;
+          return runTxOnce(projectId, mode, action);
+        }
+        throw err;
+      }
     }
     return Object.freeze({
       async save(projectId, state, writeOptions) {
@@ -317,6 +394,7 @@ function cleanBuildSettings(s) {
       list:project=>tx('workspace','readonly',s=>s.index('byProject').getAll([account,project])),
       get:(project,path)=>tx('workspace','readonly',s=>s.get([account,project,path])),
       put:(project,path,content)=>tx('workspace','readwrite',s=>s.put({account,project,path,content,updatedAt:new Date().toISOString()})),
+      remove:(project,path)=>tx('workspace','readwrite',s=>s.delete([account,project,workspaceParts(path).join('/')])),
       clear:project=>tx('workspace','readwrite',s=>{const r=s.index('byProject').openCursor([account,project]);r.onsuccess=()=>{const c=r.result;if(c){c.delete();c.continue();}};return null;}),
       getSkill:id=>tx('skills','readonly',s=>s.get([account,id])),
       putSkill:(id,record)=>tx('skills','readwrite',s=>s.put({...record,account,id})),
@@ -339,7 +417,7 @@ function cleanBuildSettings(s) {
     return workspaceParts(path).join('/');
   }
   async function workspaceFile(dir,path) { const parts=workspaceParts(path),name=parts.pop();for(const part of parts)dir=await dir.getDirectoryHandle(part);return dir.getFileHandle(name); }
-  async function workspaceRead(dir,path) {const file=await (await workspaceFile(dir,path)).getFile();if(file.size>400000)throw Error('文件过大，请选择较小的文本文件');const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());if(text.includes('\0')||text.length>LIMITS.fileChars)throw Error('文件不是可读取的 UTF-8 文本或超过 10 万字符');return text;}
+  async function workspaceRead(dir,path) {const file=await (await workspaceFile(dir,path)).getFile();if(file.size>2000000)throw Error('文件过大（超过 2 MB），请选择较小的文本文件');const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());if(text.includes('\0')||text.length>LIMITS.fileChars)throw Error('文件不是可读取的 UTF-8 文本或超过 '+LIMITS.fileChars+' 字符');return text;}
   function explainInterruption({awaiting,stage,status,error,checkpoint}={}) {
     const artifactKind=globalThis.Zaojing?.artifactReview?.kind(awaiting||stage);if(artifactKind)return {kind:'confirmation',text:globalThis.Zaojing.artifactReview.labels[artifactKind]+'已保存，等待你预览修改并确认。',action:'预览并确认'};
     if(awaiting==='worldbook-confirm'||stage==='worldbook-confirm')return {kind:'confirmation',text:'世界书正文已保存，等待你预览并自由增减条目；确认后继续制作。',action:'预览并确认世界书'};

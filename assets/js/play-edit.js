@@ -90,6 +90,27 @@ window.MyRPPlayEdit = (() => {
             const id = entry[fieldKey];
             const key = '#' + id;
             const override = changes?.overrides?.[key];
+            if (kind === 'uiTemplates' && override && typeof override === 'object') {
+                // Separate UI template definition from live runtime variableState so editing HTML never rolls back gameplay progress!
+                const live = (card && Array.isArray(card.uiTemplates)) ? card.uiTemplates.find(t => String(t?.[fieldKey]) === String(id)) : null;
+                const liveState = (live && live.variableState && typeof live.variableState === 'object') ? live.variableState : (entry?.variableState || {});
+                const initVars = (override.initialVariableState && typeof override.initialVariableState === 'object') ? override.initialVariableState : {};
+                const mergedState = { ...initVars, ...liveState };
+                const merged = {
+                    ...(live || entry || {}),
+                    ...override,
+                    variableState: mergedState,
+                    changeLog: live?.changeLog ?? entry?.changeLog ?? [],
+                    checkpointState: live?.checkpointState ?? entry?.checkpointState ?? null,
+                    checkpointTurn: live?.checkpointTurn ?? entry?.checkpointTurn ?? 0,
+                    runtimeByCharacter: live?.runtimeByCharacter ?? entry?.runtimeByCharacter ?? {}
+                };
+                return {
+                    id,
+                    entry: merged,
+                    status: index >= base.length ? '新增' : '已改'
+                };
+            }
             return {
                 id,
                 entry: override || entry,
@@ -143,8 +164,8 @@ window.MyRPPlayEdit = (() => {
         } else {
             throw new Error('未知修改类型：' + kind);
         }
-        const entryMeta = meta && typeof meta === 'object' ? { ...meta, at: meta.at || Date.now() } : { at: Date.now() };
-        patch.history = [...patch.history, { changes: snapshotChanges, meta: entryMeta }].slice(-HISTORY_LIMIT);
+        const entryMeta = meta && typeof meta === 'object' ? { ...meta, at: meta.at || Date.now(), historyId: meta.historyId || ('h_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)) } : { at: Date.now(), historyId: 'h_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) };
+        patch.history = [...patch.history, { changes: snapshotChanges, meta: entryMeta }].slice(-Math.max(60, HISTORY_LIMIT));
         patch.updatedAt = Date.now();
         return patch;
     }
@@ -175,10 +196,25 @@ window.MyRPPlayEdit = (() => {
         return norm;
     }
 
+    function slimVersionSnapshot(card) {
+        if (!card || typeof card !== 'object') return card;
+        const { versions: _omitVersions, avatar: _omitAvatar, ...snapshot } = card;
+        const slim = deepClone(snapshot);
+        if (Array.isArray(slim.uiTemplates)) {
+            slim.uiTemplates = slim.uiTemplates.map(tpl => {
+                if (!tpl || typeof tpl !== 'object') return tpl;
+                const { runtimeByCharacter: _rt, changeLog: _cl, checkpointState: _cs, checkpointTurn: _ct, ...rest } = tpl;
+                return rest;
+            });
+        }
+        return slim;
+    }
+
     function merge(card, patch) {
         const norm = normalizePatch(card, patch);
         if (!norm) return deepClone(card);
-        const { versions = [], ...snapshot } = card;
+        const existingVersions = Array.isArray(card?.versions) ? card.versions.map(slimVersionSnapshot) : [];
+        const snapshot = slimVersionSnapshot(card);
         return {
             ...card,
             ...norm.changes.cardFields,
@@ -187,7 +223,7 @@ window.MyRPPlayEdit = (() => {
                 ...effective(card, norm, kind)
             ]])),
             version: version(card) + 1,
-            versions: [...versions, { ...deepClone(snapshot), version: version(card) }].slice(-5)
+            versions: [...existingVersions, { ...snapshot, version: version(card) }].slice(-3)
         };
     }
 
@@ -507,49 +543,121 @@ window.MyRPPlayEdit = (() => {
         return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}-${str.length}`;
     }
 
-    async function readLinkedMojanProject(chatUuid) {
-        if (!chatUuid) return null;
-        const linked = window.MyRPTrinity?.find?.({ chatUuid });
-        const mojanProjectId = String(linked?.mojanProjectId || '').trim();
-        if (!mojanProjectId) return null;
+    function extractMojanCounts(card) {
+        const d = card?.data || card || {};
+        const wiList = Array.isArray(d.character_book?.entries) ? d.character_book.entries
+            : (d.character_book?.entries && typeof d.character_book.entries === 'object' ? Object.values(d.character_book.entries) : []);
+        const rxList = Array.isArray(d.extensions?.regex_scripts) ? d.extensions.regex_scripts : [];
+        const uiList = Array.isArray(d.uiTemplates) ? d.uiTemplates
+            : (Array.isArray(d.extensions?.rp_hub_ui_templates) ? d.extensions.rp_hub_ui_templates : (Array.isArray(d.extensions?.ui_templates) ? d.extensions.ui_templates : []));
+        return {
+            d,
+            worldbookCount: wiList.length,
+            regexCount: rxList.length,
+            uiCount: uiList.length
+        };
+    }
+
+    async function listMojanProjects() {
+        let pdb = null;
         try {
-            const pdb = await openMojanDb(MOJAN_PROJECTS_DB, (db) => {
+            pdb = await openMojanDb(MOJAN_PROJECTS_DB, (db) => {
                 if (!db.objectStoreNames.contains('projects')) {
                     db.createObjectStore('projects', { keyPath: 'id' });
                 }
             });
             if (!pdb.objectStoreNames.contains('projects')) {
-                pdb.close();
+                return [];
+            }
+            const rows = await new Promise((resolve, reject) => {
+                const items = [];
+                const tx = pdb.transaction('projects', 'readonly');
+                const store = tx.objectStore('projects');
+                const req = store.openCursor();
+                req.onsuccess = (ev) => {
+                    const cursor = ev.target?.result;
+                    if (!cursor) {
+                        resolve(items);
+                        return;
+                    }
+                    const proj = cursor.value;
+                    if (proj && proj.card) {
+                        const counts = extractMojanCounts(proj.card);
+                        items.push({
+                            mojanProjectId: String(proj.id || ''),
+                            name: String(proj.name || counts.d.name || '未命名工程'),
+                            cardName: String(counts.d.name || proj.name || '未命名角色'),
+                            updatedAt: proj.updatedAt || '',
+                            worldbookCount: counts.worldbookCount,
+                            regexCount: counts.regexCount,
+                            uiCount: counts.uiCount,
+                            hasCover: Boolean(typeof proj.coverBase64 === 'string' && proj.coverBase64.trim())
+                        });
+                    }
+                    cursor.continue();
+                };
+                req.onerror = () => reject(req.error);
+                tx.onerror = () => reject(tx.error);
+            });
+            rows.sort((a, b) => {
+                const ta = Date.parse(a.updatedAt || '') || 0;
+                const tb = Date.parse(b.updatedAt || '') || 0;
+                return tb - ta;
+            });
+            return rows;
+        } catch (_) {
+            return [];
+        } finally {
+            try { pdb?.close?.(); } catch (_) {}
+        }
+    }
+
+    async function readMojanProjectById(mojanProjectId) {
+        const pid = String(mojanProjectId || '').trim();
+        if (!pid) return null;
+        let pdb = null;
+        try {
+            pdb = await openMojanDb(MOJAN_PROJECTS_DB, (db) => {
+                if (!db.objectStoreNames.contains('projects')) {
+                    db.createObjectStore('projects', { keyPath: 'id' });
+                }
+            });
+            if (!pdb.objectStoreNames.contains('projects')) {
                 return null;
             }
             const proj = await new Promise((resolve, reject) => {
                 const tx = pdb.transaction('projects', 'readonly');
-                const r = tx.objectStore('projects').get(mojanProjectId);
+                const r = tx.objectStore('projects').get(pid);
                 r.onsuccess = () => resolve(r.result || null);
                 r.onerror = () => reject(r.error);
             });
-            pdb.close();
             if (!proj || !proj.card) return null;
-            const d = proj.card?.data || proj.card || {};
-            const wiList = Array.isArray(d.character_book?.entries) ? d.character_book.entries
-                : (d.character_book?.entries && typeof d.character_book.entries === 'object' ? Object.values(d.character_book.entries) : []);
-            const rxList = Array.isArray(d.extensions?.regex_scripts) ? d.extensions.regex_scripts : [];
-            const uiList = Array.isArray(d.uiTemplates) ? d.uiTemplates
-                : (Array.isArray(d.extensions?.rp_hub_ui_templates) ? d.extensions.rp_hub_ui_templates : (Array.isArray(d.extensions?.ui_templates) ? d.extensions.ui_templates : []));
+            const counts = extractMojanCounts(proj.card);
             return {
-                mojanProjectId,
-                name: String(proj.name || d.name || '未命名工程'),
+                mojanProjectId: pid,
+                name: String(proj.name || counts.d.name || '未命名工程'),
+                cardName: String(counts.d.name || proj.name || '未命名角色'),
                 updatedAt: proj.updatedAt || '',
                 card: deepClone(proj.card),
                 coverBase64: typeof proj.coverBase64 === 'string' ? proj.coverBase64 : '',
                 signature: computeCardContentSignature(proj.card),
-                worldbookCount: wiList.length,
-                regexCount: rxList.length,
-                uiCount: uiList.length
+                worldbookCount: counts.worldbookCount,
+                regexCount: counts.regexCount,
+                uiCount: counts.uiCount
             };
         } catch (_) {
             return null;
+        } finally {
+            try { pdb?.close?.(); } catch (_) {}
         }
+    }
+
+    async function readLinkedMojanProject(chatUuid) {
+        if (!chatUuid) return null;
+        const linked = window.MyRPTrinity?.find?.({ chatUuid });
+        const mojanProjectId = String(linked?.mojanProjectId || '').trim();
+        if (!mojanProjectId) return null;
+        return readMojanProjectById(mojanProjectId);
     }
 
     function rebasePatchToCard(card, patch) {
@@ -595,9 +703,24 @@ window.MyRPPlayEdit = (() => {
             : incomingUiRaw.map(t => normUi({ ...t, scope: 'character' })))
             .filter(t => t && t.scope !== 'global');
 
+        const existingName = String(card.name || '').trim();
+        const incomingRawName = String(
+            (imported.hasExplicitName ? imported.name : '')
+            || d.name
+            || d.char_name
+            || v2Card?.name
+            || v2Card?.char_name
+            || ''
+        ).trim();
+        const incomingIsPlaceholderUnknown = incomingRawName.toLowerCase() === 'unknown';
+        const existingIsRealName = Boolean(existingName && existingName.toLowerCase() !== 'unknown');
+        const resolvedName = (incomingRawName && !(incomingIsPlaceholderUnknown && existingIsRealName))
+            ? incomingRawName
+            : (existingName || incomingRawName || '未命名角色');
+
         const nextChar = {
             ...card,
-            name: String(imported.name || d.name || card.name || '未命名角色'),
+            name: resolvedName,
             description: String(imported.description ?? d.description ?? ''),
             personality: String(imported.personality ?? d.personality ?? ''),
             scenario: String(d.scenario ?? card.scenario ?? ''),
@@ -638,10 +761,13 @@ window.MyRPPlayEdit = (() => {
         undo,
         revertToHistoryIndex,
         merge,
+        slimVersionSnapshot,
         pattern,
         compileRegexCheck,
         buildCharCardV2ForMojan,
         computeCardContentSignature,
+        listMojanProjects,
+        readMojanProjectById,
         readLinkedMojanProject,
         rebasePatchToCard,
         applyMojanCardToCharacter,

@@ -1,7 +1,8 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;if(root){root.Zaojing=root.Zaojing||{};root.Zaojing.artifactReview=api;}})(typeof globalThis!=='undefined'?globalThis:this,function(){
 'use strict';
 const labels={opening:'开场白',regex:'正则',ui:'UI'},next={opening:'ui',regex:'ui-confirm',ui:'final'};
-const meta=c=>c.data.extensions.rp_studio;
+const meta=c=>c?.data?.extensions?.rp_studio||{};
+const ensureMeta=c=>{c.data=c.data||{};c.data.extensions=c.data.extensions||{};return c.data.extensions.rp_studio=c.data.extensions.rp_studio||{};};
 const kind=s=>Object.keys(labels).find(k=>s===k+'-confirm')||'';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function value(c,k){return k==='opening'?String(c.data.first_mes||''):k==='regex'?(c.data.extensions.regex_scripts||[]):(c.data.uiTemplates||[]);}
@@ -27,10 +28,11 @@ function apply(c,k,edit,{free=false}={}){
  const out=JSON.parse(JSON.stringify(c));
  if(k==='opening'){if(!String(edit.value||'').trim())throw Error('开场白不能为空');out.data.first_mes=String(edit.value);}
  else {if(!Array.isArray(edit.value)||edit.value.some(x=>!x||typeof x!=='object'||Array.isArray(x)))throw Error('内容格式无效');
- if(k==='regex'){for(const r of edit.value){if(r.disabled||r.enabled===false)continue;const pattern=r.regex??r.findRegex??'';if(pattern){const match=String(pattern).match(/^\/(.*)\/([a-z]*)$/s);new RegExp(match?match[1]:pattern,match?match[2]:(r.flags||''));}}out.data.extensions.regex_scripts=edit.value;}
- else {out.data.uiTemplates=edit.value;if(edit.css!==undefined&&meta(out).presentation)meta(out).presentation.css=String(edit.css);}
+ if(k==='regex'){for(const r of edit.value){if(r.disabled||r.enabled===false)continue;const pattern=r.regex??r.findRegex??'';if(pattern){const match=String(pattern).match(/^\/(.*)\/([a-z]*)$/s);let src=match?match[1]:String(pattern),flags=match?match[2]:String(r.flags||'');for(const m of ['s','i','m']){const tok='(?'+m+')';if(src.includes(tok)){src=src.split(tok).join('');if(!flags.includes(m))flags+=m;}}new RegExp(src,[...new Set(flags.replace(/[^dgimsuvy]/g,''))].join(''));}}out.data.extensions=out.data.extensions||{};out.data.extensions.regex_scripts=edit.value.map(r=>{const outR={...r};if(outR.regex!==undefined||outR.findRegex!==undefined){const pat=outR.regex??outR.findRegex;outR.regex=pat;outR.findRegex=pat;}if(outR.replacement!==undefined||outR.replaceString!==undefined){const rep=outR.replacement??outR.replaceString;outR.replacement=rep;outR.replaceString=rep;}if(outR.name!==undefined||outR.scriptName!==undefined){const nm=outR.name??outR.scriptName;outR.name=nm;outR.scriptName=nm;}return outR;});}
+ else {out.data.uiTemplates=edit.value;if(edit.css!==undefined&&ensureMeta(out).presentation)ensureMeta(out).presentation.css=String(edit.css);}
  }
- if(signature(out,k)!==signature(c,k)){meta(out).artifactReviewEdited=true;meta(out).artifactAccepted={...(meta(out).artifactAccepted||{}),[k]:false};}
+ const outMeta=ensureMeta(out);
+ if(signature(out,k)!==signature(c,k)){outMeta.artifactReviewEdited=true;outMeta.artifactAccepted={...(outMeta.artifactAccepted||{}),[k]:false};}
  return out;
 }
 function gate(k,card,onConfirm,opts={}){

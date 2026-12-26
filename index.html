@@ -9,7 +9,7 @@
     <!-- 构建号：资源 URL 只在部署时变一次，浏览器/SW 缓存才有机会命中。
          以前每个 ?v=Date.now() 都是新地址，等于每次开页都把 2MB 重新下一遍。
          每次部署把这里和 sw.js 的 BUILD 一起改。 -->
-    <meta name="rphub-build" content="2026-12-20.2">
+    <meta name="rphub-build" content="2026-12-26.2">
     <!-- 上游版本检查默认关闭：这是自维护分支，版本号固定，远端说"有新版本"只会误导。
          想恢复只需把地址填回来，update-check.js 的判断逻辑没动。 -->
     <meta name="rphub-update-api" content="">
@@ -89,11 +89,12 @@
             }
         </component>
         <!-- Toast Notification Container -->
-        <div class="fixed top-5 left-1/2 -translate-x-1/2 z-[100] pointer-events-none">
+        <div class="fixed left-1/2 -translate-x-1/2 z-[100] pointer-events-none toast-anchor" :class="{ 'chat-toast-anchor': currentView === 'chat' && !!currentCharacter }">
             <transition-group name="toast" tag="div" class="toast-stack">
                 <div v-for="toast in toasts" :key="toast.id" role="status" :class="'toast-item toast-item--' + toast.type">
                     <span class="toast-icon" aria-hidden="true"><svg viewBox="0 0 24 24" v-html="toast.icon"></svg></span>
                     <span class="toast-text" :title="toast.message">{{ toast.message }}</span>
+                    <button type="button" class="toast-close" aria-label="关闭提示" @click="dismissToast(toast.id)">×</button>
                 </div>
             </transition-group>
         </div>
@@ -371,6 +372,10 @@
                         <small>{{ mojanLiveUpdate.diffSummary }}（可热更新到当前聊天，不丢对话记录）</small>
                     </div>
                     <div class="mojan-hot-update-actions">
+                        <label class="inline-flex items-center gap-1 text-xs cursor-pointer select-none mr-1" title="勾选后仅更新人设、正则、界面与封面，不覆盖本卡当前世界书">
+                            <input id="myrp-hot-update-keep-wi" type="checkbox" v-model="mojanHotUpdateKeepWorldInfo" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500">
+                            <span>保留世界书</span>
+                        </label>
                         <button type="button" class="mojan-verify-btn" :disabled="mojanHotUpdating" @click="applyLinkedMojanHotUpdate">{{ mojanHotUpdating ? '热更新中…' : '一键热更新' }}</button>
                         <button type="button" class="mojan-mini-btn" @click="dismissLinkedMojanUpdate">忽略</button>
                     </div>
@@ -379,7 +384,7 @@
                 <!-- Chat Messages -->
                 <div ref="chatContainer" @click="showChatModelSelector = false"
                     @scroll="handleChatScroll"
-                    class="flex-1 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-14 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
+                    class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-14 pb-4 relative z-0 space-y-4 md:space-y-5"
                     :class="!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : ''">
                     <div v-if="currentView === 'home' || !currentCharacter" class="studio-home">
                         <section class="studio-cover" aria-labelledby="studio-title">
@@ -494,13 +499,13 @@
                                         <div v-else class="message-content-wrapper" @click="openMemoryCitation"
                                             :class="{'w-full': wide, 'has-user-images': msg.role === 'user' && Array.isArray(msg.imageAttachments) && msg.imageAttachments.length}">
                                             <!-- 系统指令：单独一张卡，跟剧情正文分开，一眼能看出这不是角色说的话 -->
-                                            <div v-if="msg.role === 'user' && msg.systemDirective"
-                                                class="mx-3 my-3 rounded-xl border border-amber-200 bg-amber-50/90 px-2.5 py-2">
+                                <div v-if="msg.role === 'user' && msg.systemDirective"
+                                                class="system-directive-card mx-0 my-3 px-2.5 py-2">
                                                 <div class="mb-1 flex items-center gap-1.5">
-                                                    <span class="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">系统指令</span>
-                                                    <span class="text-[10px] text-amber-600">玩家下给 AI 的命令，不参与剧情</span>
+                                                    <span class="system-directive-badge px-1.5 py-0.5 text-[10px] font-bold">系统指令</span>
+                                                    <span class="system-directive-muted text-[10px]">玩家下给 AI 的命令，不参与剧情</span>
                                                 </div>
-                                                <div class="whitespace-pre-wrap break-words text-xs leading-relaxed text-amber-900">{{ msg.systemDirective }}</div>
+                                                <div class="whitespace-pre-wrap break-words text-xs leading-relaxed">{{ msg.systemDirective }}</div>
                                             </div>
                                             <div v-if="msg.role === 'user' && Array.isArray(msg.imageAttachments) && msg.imageAttachments.length"
                                                 :class="['grid gap-1.5 p-1', msg.imageAttachments.length === 1 ? 'grid-cols-1 w-fit' : 'grid-cols-2 w-[min(24rem,78vw)]']">
@@ -670,21 +675,22 @@
                                         </div>
                                     </div>
 
-                                    <!-- Message Actions -->
-                                    <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && isGenerating) && !(msg.isSelf && isConversationBusy && !chatHistory.slice(index + 1).some(m => m.isSelf))"
-                                        :class="['message-action-bar absolute bottom-0 -mb-9 md:-mb-10 flex items-center transition-opacity duration-200', msg.isSelf ? 'right-0' : 'left-0', isStyleFilterDetailsOpen(msg, index) ? 'opacity-100' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100']">
-                                        <button v-if="index === chatHistory.length - 1 && (msg.role === 'user' || chatHistory.slice(0, index).some(m => m.role === 'user'))"
+                                    <!-- Keep actions inside the message's paint containment, including filter details. -->
+                                    <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && isGenerating) && !(msg.isSelf && isConversationBusy && index === lastSelfMessageIndex)"
+                                        class="message-action-bar" :class="{ 'is-self': msg.isSelf }" role="group" aria-label="消息操作">
+                                        <button v-if="canRetryMessage(index)" type="button"
                                             @click="regenerateMessage(index)"
-                                            class="message-action-button"
-                                            title="重新生成">
+                                            class="message-action-button message-action-retry"
+                                            :title="msg.role === 'user' ? '重新发送' : '重新生成'">
                                             <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor"
                                                 viewBox="0 0 24 24">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                                     d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15">
                                                 </path>
                                             </svg>
+                                            <span>{{ msg.role === 'user' ? '重新发送' : '重新生成' }}</span>
                                         </button>
-                                        <button @click="editMessage(index)"
+                                        <button type="button" @click="editMessage(index)"
                                             class="message-action-button"
                                             title="编辑">
                                             <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor"
@@ -693,8 +699,9 @@
                                                     d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z">
                                                 </path>
                                             </svg>
+                                            <span>编辑</span>
                                         </button>
-                                        <button @click="copyMessage(msg.content); playMessageActionFeedback($event)"
+                                        <button type="button" @click="copyMessage(msg.content); playMessageActionFeedback($event)"
                                             class="message-action-button"
                                             title="复制">
                                             <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor"
@@ -703,8 +710,9 @@
                                                     d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z">
                                                 </path>
                                             </svg>
+                                            <span>复制</span>
                                         </button>
-                                        <button v-if="msg.role === 'assistant'" @click="createStoryBranch(index); playMessageActionFeedback($event)"
+                                        <button v-if="msg.role === 'assistant'" type="button" @click="createStoryBranch(index); playMessageActionFeedback($event)"
                                             :disabled="storyBranchSwitching"
                                             class="message-action-button"
                                             title="从这里分支" aria-label="从这里创建分支">
@@ -712,17 +720,18 @@
                                                 viewBox="0 0 24 24" aria-hidden="true">
                                                 <use href="#icon-story-branch"></use>
                                             </svg>
+                                            <span>分支</span>
                                         </button>
-                                        <button v-if="msg.role === 'assistant' && currentStoryBranch" @click="openCopilotForFloor(index); playMessageActionFeedback($event)"
-                                            class="message-action-button message-action-button--labeled"
+                                        <button v-if="msg.role === 'assistant' && currentStoryBranch" type="button" @click="openCopilotForFloor(index); playMessageActionFeedback($event)"
+                                            class="message-action-button"
                                             title="让墨匠针对这一楼改卡或查触发" aria-label="找墨匠调教">
                                             <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                                     d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"></path>
                                             </svg>
-                                            <span class="message-action-label">找墨匠</span>
+                                            <span>找墨匠</span>
                                         </button>
-                                        <button v-if="canDeleteMessage(index)" @click="deleteMessage(index)"
+                                        <button v-if="canDeleteMessage(index)" type="button" @click="deleteMessage(index)"
                                             class="message-action-button message-action-button--danger"
                                             title="删除">
                                             <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor"
@@ -731,11 +740,21 @@
                                                     d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16">
                                                 </path>
                                             </svg>
+                                            <span>删除</span>
                                         </button>
-                                        <div v-if="msg.role === 'assistant' && Array.isArray(msg.styleFilterHits) && msg.styleFilterHits.length"
-                                            class="relative flex-none">
+                                        <template v-if="msg.role === 'assistant' && Array.isArray(msg.styleFilterHits) && msg.styleFilterHits.length">
+                                            <button type="button" @click.stop="toggleStyleFilterDetails(msg, index)"
+                                                class="message-style-filter-button"
+                                                :class="{ 'is-active': isStyleFilterDetailsOpen(msg, index) }"
+                                                :aria-expanded="isStyleFilterDetailsOpen(msg, index)"
+                                                :title="'查看本条回复过滤的 ' + msg.styleFilterHits.length + ' 处内容'">
+                                                <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4h18M6 9h12M9 14h6M11 19h2"></path>
+                                                </svg>
+                                                <span>过滤</span>
+                                            </button>
                                             <div v-if="isStyleFilterDetailsOpen(msg, index)" @click.stop
-                                                class="message-style-filter-popover absolute bottom-full left-1/2 z-30 mb-2 w-[min(20rem,calc(100vw-1.5rem))] -translate-x-1/2 overflow-hidden rounded-2xl border border-gray-200 bg-white/95 shadow-xl backdrop-blur-xl">
+                                                class="message-style-filter-popover overflow-hidden">
                                                 <div class="border-b border-gray-100 bg-gray-50/80 px-3 py-2">
                                                     <span class="text-xs font-bold text-gray-700">文风过滤详情</span>
                                                 </div>
@@ -751,19 +770,7 @@
                                                     </div>
                                                 </div>
                                             </div>
-                                            <button @click.stop="toggleStyleFilterDetails(msg, index)"
-                                                class="message-style-filter-button"
-                                                :class="{ 'is-active': isStyleFilterDetailsOpen(msg, index) }"
-                                                :title="'查看本条回复过滤的 ' + msg.styleFilterHits.length + ' 处内容'">
-                                                <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4h18M6 9h12M9 14h6M11 19h2"></path>
-                                                </svg>
-                                                <svg class="h-3 w-3 transition-transform" :class="{ 'rotate-180': isStyleFilterDetailsOpen(msg, index) }"
-                                                    fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-                                                </svg>
-                                            </button>
-                                        </div>
+                                        </template>
                                     </div>
                                 </div>
                             </div>
@@ -853,19 +860,18 @@
                     </div>
                 </div>
 
-                <!-- Input Area (Floating Island) -->
+                <!-- Reserve the composer's real height; drafts and attachments must not cover the last reply. -->
                 <div v-show="currentView !== 'home' && !!currentCharacter"
-                    class="input-area-mobile absolute bottom-0 left-0 right-0 w-full p-2 md:p-3 z-30 pointer-events-none flex justify-center flex-shrink-0">
+                    class="input-area-mobile relative w-full p-2 md:p-3 z-30 pointer-events-none flex justify-center flex-shrink-0">
                     <div class="input-island relative w-full max-w-lg md:max-w-[32rem] pointer-events-auto flex flex-col">
+                        <div class="composer-attachments">
                         <transition enter-active-class="transition duration-300 ease-spring"
                             enter-from-class="opacity-0 translate-y-2 scale-95"
                             enter-to-class="opacity-100 translate-y-0 scale-100"
                             leave-active-class="transition-all duration-150 ease-in"
                             leave-from-class="opacity-100 translate-y-0 scale-100"
                             leave-to-class="opacity-0 translate-y-2 scale-95">
-                            <div v-if="pendingCardInteraction"
-                                :class="pendingChatImages.length ? 'bottom-[calc(100%+7.25rem)] md:bottom-[calc(100%+8.75rem)]' : 'bottom-[calc(100%+0.65rem)]'"
-                                class="absolute left-1 right-1 z-[3] flex justify-center">
+                            <div v-if="pendingCardInteraction" class="flex justify-center py-1">
                                 <div class="flex min-w-0 max-w-full items-center gap-2 rounded-2xl border border-primary-200/80 bg-white px-3 py-2 text-xs shadow-lg">
                                     <svg class="h-3.5 w-3.5 flex-none text-primary-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path>
@@ -881,9 +887,9 @@
                             </div>
                         </transition>
                         <div v-if="pendingChatImages.length"
-                            class="absolute left-3 bottom-[calc(100%+0.65rem)] z-[2] flex flex-nowrap gap-2.5 w-max max-w-[calc(100%-1.5rem)] overflow-x-auto py-1 pr-1">
+                            class="flex flex-nowrap gap-2.5 overflow-x-auto py-1 pr-1">
                             <div v-for="image in pendingChatImages" :key="image.id"
-                                class="relative w-24 h-24 md:w-[7.5rem] md:h-[7.5rem] flex-none overflow-hidden rounded-xl bg-transparent shadow-lg"
+                                class="relative w-16 h-16 md:w-20 md:h-20 flex-none overflow-hidden rounded-lg bg-transparent"
                                 :title="image.description || image.name || (image.error || '正在识别图片')">
                                 <img :src="image.dataUrl" :alt="image.name" class="w-full h-full object-cover">
                                 <div v-if="image.status !== 'ready'"
@@ -896,7 +902,7 @@
                                     <span v-else>识别失败</span>
                                 </div>
                                 <button type="button" @click.stop="removePendingChatImage(image.id)" title="移除图片"
-                                    class="absolute top-1 right-1 z-[2] flex items-center justify-center w-5 h-5 rounded-full bg-slate-900/70 text-white shadow-sm"
+                                    class="absolute top-0 right-0 z-[2] flex items-center justify-center w-8 h-8 rounded-bl-lg bg-slate-900/70 text-white"
                                     aria-label="移除图片">
                                     <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"></path>
@@ -915,6 +921,7 @@
                                 <i :class="'usage-swatch usage-tone--' + part.tone"></i>
                                 <rolling-text class="font-mono font-semibold tabular-nums text-gray-700" :value="formatLatestTokenCount(part.value)"></rolling-text>
                             </span>
+                        </div>
                         </div>
                         <!-- Quick panel anchors to the whole composer so it never covers the text -->
                         <transition enter-active-class="transition duration-300 ease-spring"
@@ -1198,24 +1205,24 @@
                             </div>
                             </div>
                         </transition>
-                        <!-- 即时调控：场景备忘 / 导演纸条 / 叙事颗粒度。改完立刻生效，不用跳设置页。 -->
+                        <div class="composer-options">
 
                         <!-- 系统指令：和正文一起发出去，但按系统命令处理，不当角色台词 -->
-                        <div v-if="settings.systemDirectiveEnabled" class="px-3 pt-2">
-                            <div class="rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-2">
+                        <div v-if="settings.systemDirectiveEnabled" class="px-0 pt-2">
+                            <div class="system-directive-card px-2.5 py-2">
                                 <div class="flex items-center gap-1.5">
-                                    <span class="flex-none rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">系统指令</span>
-                                    <span class="min-w-0 flex-1 truncate text-[10px] text-amber-700">不是角色说的话，是给 AI 的系统级命令</span>
+                                    <span class="system-directive-badge flex-none px-1.5 py-0.5 text-[10px] font-bold">系统指令</span>
+                                    <span class="system-directive-muted min-w-0 flex-1 truncate text-[10px]">不是角色说的话，是给 AI 的系统级命令</span>
                                     <button type="button"
                                         @click="settings.systemDirectiveEnabled = false; saveData()"
-                                        class="flex-none rounded px-1 text-[10px] text-amber-600 transition-colors hover:text-amber-800"
+                                        class="composer-directive-close flex-none text-[10px] transition-colors"
                                         title="关掉系统指令栏（输入的内容会保留）">关闭</button>
                                 </div>
                                 <textarea v-model="systemDirectiveInput" rows="2"
                                     @keydown.ctrl.enter.prevent="sendMessage"
-                                    class="mt-1.5 w-full resize-y rounded-lg border border-amber-200 bg-white px-2 py-1.5 text-xs leading-relaxed text-gray-700 outline-none focus:border-amber-400"
+                                    class="system-directive-input mt-1.5 w-full resize-y px-2 py-1.5 text-xs leading-relaxed outline-none"
                                     placeholder="比如：面板上的「好感度」变量错了，现在是 5，应该是 3。改掉，别影响剧情。"></textarea>
-                                <p class="mt-1 text-[10px] leading-snug text-amber-600">
+                                <p class="system-directive-muted mt-1 text-[10px] leading-snug">
                                     会和下面输入框的内容一起发出去：正文照常当剧情处理，这一段只当系统命令、不写进正文。
                                 </p>
                             </div>
@@ -1305,9 +1312,10 @@
                                 </div>
                             </div>
                         </div>
-                        <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
+                        </div>
+                        <textarea v-model="userInput" @focus="handleChatInputFocus"
                             @blur="handleChatInputBlur" enterkeyhint="enter"
-                            :placeholder="'写下你的回应…'"
+                            aria-label="输入消息" placeholder="写下你的回应…"
                             class="island-input chat-input-scrollbar"
                             rows="1" ref="inputBox"></textarea>
                         <div class="island-toolbar">
@@ -1444,17 +1452,17 @@
                     </div>
                     <header class="mojan-copilot-head">
                         <div class="mojan-copilot-title">
-                            <span class="mojan-copilot-badge">墨</span>
+                            <span class="mojan-copilot-badge is-mascot"><img src="assets/mascot/xiaoxing-avatar.webp" alt="小星" decoding="async"></span>
                             <div class="min-w-0">
-                                <strong>墨匠副驾</strong>
+                                <strong>小星 · 边玩边改</strong>
                                 <small>{{ currentCharacter?.name }} · {{ currentStoryBranch.name }}</small>
                             </div>
                         </div>
                         <div class="mojan-copilot-head-actions">
                             <select v-model="copilot.modelPref" class="mojan-copilot-model-select" :title="'当前使用：' + (copilotModelInfo.sourceLabel || '未配置')">
-                                <option value="auto">智能优选 ({{ copilotModelInfo.hasMojan ? '墨匠优先' : '跟随聊天' }})</option>
+                                <option value="auto">智能优选 ({{ copilotModelInfo.mojanIsCharity ? '墨匠公益' : (copilotModelInfo.hasMojan ? '墨匠优先' : '跟随聊天') }})</option>
                                 <option value="chat">聊天模型 ({{ copilotModelInfo.chatModel || '未设' }})</option>
-                                <option v-if="copilotModelInfo.hasMojan" value="mojan">墨匠模型 ({{ copilotModelInfo.mojanModel }})</option>
+                                <option v-if="copilotModelInfo.hasMojan && !copilotModelInfo.mojanIsCharity" value="mojan">墨匠模型 ({{ copilotModelInfo.mojanModel }})</option>
                                 <option v-for="mid in copilotModelInfo.allModels" :key="mid" :value="mid">{{ mid }}</option>
                             </select>
                             <button type="button" class="mojan-icon-btn mojan-mobile-only"
@@ -1474,6 +1482,18 @@
                         <button type="button" class="mojan-tab-btn" :class="{ 'is-active': copilot.tab === 'manual' }" @click="changeCopilotTab('manual')">直编</button>
                         <button type="button" class="mojan-tab-btn" :class="{ 'is-active': copilot.tab === 'patch' }" @click="changeCopilotTab('patch')">试改{{ editedRows.length ? ' (' + editedRows.length + ')' : '' }}</button>
                     </nav>
+
+                    <div id="myrp-copilot-mode-bar" class="mojan-mode-bar">
+                        <div class="mojan-mode-switch" role="group" aria-label="副驾改卡方式">
+                            <button type="button" data-copilot-mode="direct" :disabled="copilot.streaming"
+                                :class="['mojan-mode-pill', { 'is-active': copilot.directApplyMode }]"
+                                @click="setCopilotDirectMode(true)">一步直出</button>
+                            <button type="button" data-copilot-mode="ask" :disabled="copilot.streaming"
+                                :class="['mojan-mode-pill', { 'is-active': !copilot.directApplyMode }]"
+                                @click="setCopilotDirectMode(false)">先问再改</button>
+                        </div>
+                        <span class="mojan-mode-hint">{{ copilot.directApplyMode ? '自动改完并自检，不中途反复确认' : '修改前先出方案，你确认后再动手' }}</span>
+                    </div>
 
                     <div v-if="copilotGlobalRulesInfo.count > 0 || copilotGlobalRulesInfo.hasStrategyPrefs" class="mojan-global-rules-bar">
                         <span class="mojan-global-rules-text" :title="copilotGlobalRulesInfo.titles.join(' / ')">
@@ -1503,10 +1523,13 @@
                             </div>
                         </div>
 
-                        <div class="mojan-chat-stream">
+                        <div class="mojan-chat-stream" ref="copilotStreamRef" @scroll.passive="updateCopilotScrollBottomState">
                             <div v-if="!copilot.messages.length" class="mojan-empty-guide">
-                                <strong>边玩边改 · 墨匠副驾已就位</strong>
-                                <div>所有改动都会先写进当前剧情分支的「试改补丁」，改完直接在下面点按钮重抽上一楼或刷新渲染看效果，不会把原卡改坏；满意后再一键定稿并回写墨匠工程。</div>
+                                <div class="mojan-empty-guide-head">
+                                    <img class="mojan-empty-guide-avatar" src="assets/mascot/xiaoxing-avatar.webp" alt="小星" decoding="async">
+                                    <strong>小星 · {{ copilot.directApplyMode ? '一步直出' : '先问再改' }}</strong>
+                                </div>
+                                <div>{{ copilot.directApplyMode ? '说出需求，改动会先存到本局试改。查看或重抽确认效果后，再定稿合并回原卡。' : '先看方案，点「确认按方案试改」后才会写入本局试改。' }}</div>
                                 <div class="mojan-quick-pills">
                                     <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="runCopilotQuickAction('style')">帮我把性格/文风调顺一点</button>
                                     <button type="button" class="mojan-quick-pill" :disabled="copilot.streaming" @click="runCopilotQuickAction('worldbook')">帮我排查为什么词条没触发</button>
@@ -1533,6 +1556,9 @@
                                 <div v-if="m.content || (copilot.streaming && m === copilot.messages[copilot.messages.length - 1])" class="mojan-msg-bubble">
                                     {{ m.content || '墨匠正在思考与处理…' }}
                                 </div>
+                                <button v-if="!copilot.streaming && copilot.pendingAction && m === copilot.messages[copilot.messages.length - 1]" type="button" class="mojan-verify-btn" :disabled="copilot.busy" @click="sendCopilotMessage(copilot.pendingAction)">
+                                    {{ copilot.pendingAction === 'resume' ? '继续未完成的部分' : '确认按方案试改' }}
+                                </button>
                                 <div v-for="cardItem in (m.changeCards || [])" :key="cardItem.id" :class="['mojan-diff-card', { 'is-undone': cardItem.undone }]">
                                     <div class="mojan-diff-head">
                                         <span>{{ cardItem.undone ? '已撤回 · ' : (cardItem.merged ? '已定稿 · ' : '已试改 · ') }}{{ cardItem.targetName }}</span>
@@ -1551,6 +1577,7 @@
                         </div>
 
                         <div class="mojan-composer">
+                            <button v-if="copilotShowScrollBottom" type="button" class="mojan-scroll-bottom-btn" @click="scrollCopilotToBottom(true)" aria-label="回到底部" title="回到底部">↓ 回到底部</button>
                             <p v-if="copilot.loading" class="text-xs px-3 py-2 opacity-70" role="status">正在读取当前分支的副驾记录…</p>
                             <div v-if="copilot.images.length" class="mojan-pending-images">
                                 <div v-for="img in copilot.images" :key="img.id" class="mojan-pending-img-item">
@@ -1561,7 +1588,7 @@
                             <div class="mojan-composer-box">
                                 <textarea v-model="copilot.input" rows="2"
                                     @paste="handleCopilotPaste"
-                                    @keydown.ctrl.enter.prevent="sendCopilotMessage"
+                                    @keydown.ctrl.enter.prevent="sendCopilotMessage()"
                                     placeholder="告诉墨匠哪里写歪了、要补什么设定，或直接粘贴/上传状态栏截图…（Ctrl+Enter 发送）"></textarea>
                                 <input ref="copilotImageInput" type="file" accept="image/*" multiple class="hidden" @change="handleCopilotImageSelection">
                                 <div class="mojan-composer-foot">
@@ -1573,7 +1600,7 @@
                                     <div class="flex items-center gap-1.5 flex-shrink-0">
                                         <button v-if="copilot.messages.length && !copilot.streaming" type="button" class="mojan-mini-btn" @click="clearCopilotMessages">清空</button>
                                         <button v-if="copilot.streaming" type="button" class="mojan-mini-btn" @click="stopCopilotGeneration">停止</button>
-                                        <button v-else type="button" class="mojan-verify-btn" :disabled="copilot.loading || (!String(copilot.input || '').trim() && !copilot.images.length)" @click="sendCopilotMessage">发送</button>
+                                        <button v-else type="button" class="mojan-verify-btn" :disabled="copilot.loading || (!String(copilot.input || '').trim() && !copilot.images.length)" @click="sendCopilotMessage()">发送</button>
                                     </div>
                                 </div>
                             </div>

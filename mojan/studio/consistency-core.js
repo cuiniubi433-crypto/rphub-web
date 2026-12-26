@@ -19,11 +19,11 @@
     const key=attribute(attr),v=numericText(value).replace(/\s+/g,'').replace(/[。.]$/,'');
     if(key==='年龄'){const m=v.match(/^(?:现年|今年|年龄为|年满)?(\d+)(?:周岁|岁)?$/);return m?'age:'+Number(m[1]):null;}
     if(/^(?:营业|开放|开门|工作)(?:时间|时段)$/.test(key)){
-      const clock='((?:凌晨|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|晚间|夜间)?)(\\d{1,2})(?::(\\d{1,2})|(?:点|时)(?:(\\d{1,2})分?|半)?)';
+      const clock='((?:凌晨|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|晚间|夜间)?)(\\d{1,2})(?::(\\d{1,2})|(?:点|时)(?:(\\d{1,2})分?|(半))?)';
       const m=v.match(new RegExp('^(?:只在|仅在|每天)?'+clock+'(?:[-—–~～至到])'+clock+'(?:营业|开放)?$'));
       if(!m)return null;
-      const parse=i=>{let hour=Number(m[i+1]),minute=Number(m[i+2]||m[i+3]||0);if(/(?:点|时)半/.test(m[0])&&!m[i+2]&&!m[i+3])return null;if(/下午|傍晚|晚上|晚间|夜间/.test(m[i])&&hour<12)hour+=12;if(/凌晨|晚上|晚间|夜间/.test(m[i])&&hour===12)hour=0;if(/中午/.test(m[i])&&hour<11)return null;if(hour>24||minute>59||hour===24&&minute!==0)return null;return hour*60+minute;};
-      const a=parse(1),b=parse(5);return a===null||b===null?null:'hours:'+a+'-'+b;
+      const parse=i=>{let hour=Number(m[i+1]),minute=m[i+4]?30:Number(m[i+2]||m[i+3]||0);if(/下午|傍晚|晚上|晚间|夜间/.test(m[i])&&hour<12)hour+=12;if(/凌晨|晚上|晚间|夜间/.test(m[i])&&hour===12)hour=0;if(/中午/.test(m[i])&&hour<11)return null;if(hour>24||minute>59||hour===24&&minute!==0)return null;return hour*60+minute;};
+      const a=parse(1),b=parse(6);return a===null||b===null?null:'hours:'+a+'-'+b;
     }
     return null;
   }

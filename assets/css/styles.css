@@ -2685,7 +2685,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     .desc-panel-overlay { background-color: rgba(0, 0, 0, 0.14) !important; }
 
     .input-area-mobile {
-        bottom: var(--keyboard-inset) !important;
+        margin-bottom: var(--keyboard-inset);
         border-top: none !important;
         background-color: transparent !important;
     }

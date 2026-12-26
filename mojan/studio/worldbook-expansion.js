@@ -144,6 +144,10 @@
      }
      if(row.status==='draft'){
       job.stage='fact-index';const source={id:row.id,content:row.draft.content};
+      if(job.consistency){
+       job.consistency.facts=(job.consistency.facts||[]).filter(f=>String(f.ownerId)!==String(row.id));
+       if(job.consistency.valueReviews){for(const [vk,vr] of Object.entries(job.consistency.valueReviews)){if(String(vr?.actual?.ownerId)===String(row.id)||String(vr?.existing?.ownerId)===String(row.id))delete job.consistency.valueReviews[vk];}}
+      }
       const quotes=String(source.content).split(/(?<=[。！？；\n])/u).map(t=>t.trim()).filter(Boolean);
       const index=await request('扩写事实索引 · '+row.title,'只从编号原文中提取最多6项可核对的客观事实。返回 {"facts":[{"entity":"全名","attribute":"稳定属性","value":"从原文连续摘抄的短语","time":"常态","condition":"无","perspective":"世界事实","quoteId":0}]}。quoteId 是下方原文句子的编号（从0开始），程序会自动引用对应原句。value 必须是该句中连续出现、500字以内的原话，禁止概括、拼接、改写或推断。不要提取整段剧情总结。没有明确事实可以 facts=[]，不得仅为逃避报错删掉已有可核验事实。也兼容直接返回 quote 原文。\n编号原文：\n'+quotes.map((text,i)=>'['+i+'] '+text).join('\n'),'loreCheck',obj=>{
        if(!Array.isArray(obj.facts)||obj.facts.length>6)return ['facts 必须为不超过6项的数组'];
@@ -185,6 +189,7 @@
      const failure=settled.find(r=>r.status==='rejected'&&!r.reason.expansionLocal)||settled.find(r=>r.status==='rejected');if(failure)throw failure.reason;
      const [play,lore]=settled.map(r=>r.value),issues=play.reviews.filter(r=>!r.pass).map(r=>r.reason).concat((lore.contradictions||[]).filter(f=>f.severity==='error').map(f=>f.issue));
      if(!issues.length){
+      if(job.consistency?.valueReviews){for(const [vk,vr] of Object.entries(job.consistency.valueReviews)){if(String(vr?.actual?.ownerId)===String(row.id))delete job.consistency.valueReviews[vk];}}
       C.accept(job.consistency,row.extractedFacts,{id:row.id,content:draft.content},{authority:'entry',reviewDifferences:true});
       await C.reviewValueDifferences(job.consistency,{sources,ids:[row.id],ask:(prompt,validate)=>request('扩写事实语义核对（不改正文）',prompt,'loreCheck',validate),onSave:()=>persist('已保存事实语义核对，正文草稿保留')});
       const reviews=Object.values(job.consistency.valueReviews||{}).filter(r=>r.actual.ownerId===row.id);
@@ -200,7 +205,10 @@
      row.pendingStage=job.stage;row.pendingReason=String(error.message||error);
      if(!row.lastIssue)row.lastIssue=row.pendingReason;
      // An unapproved draft must not become a fact source for later entries.
-     if(job.consistency)job.consistency.facts=job.consistency.facts.filter(f=>String(f.ownerId)!==String(row.id));
+     if(job.consistency){
+      job.consistency.facts=(job.consistency.facts||[]).filter(f=>String(f.ownerId)!==String(row.id));
+      if(job.consistency.valueReviews){for(const [vk,vr] of Object.entries(job.consistency.valueReviews)){if(String(vr?.actual?.ownerId)===String(row.id)||String(vr?.existing?.ownerId)===String(row.id))delete job.consistency.valueReviews[vk];}}
+     }
      await persist('本条待处理，继续后续条目：'+row.title+' · '+row.pendingReason);
     }
    }

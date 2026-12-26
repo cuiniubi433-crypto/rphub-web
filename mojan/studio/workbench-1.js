@@ -142,7 +142,7 @@
       q('.lore-filter-bar',panel)?.insertAdjacentElement('beforebegin',bar);
       q('[data-lore-select-visible]',bar).addEventListener('click',()=>{qa('.lore-item:not([hidden])',panel).forEach(item=>selectedLoreIndexes.add(Number(item.dataset.loreSourceIndex)));renderLoreBulkBar()});
       q('[data-lore-clear-selection]',bar).addEventListener('click',()=>{selectedLoreIndexes.clear();renderLoreBulkBar()});
-      q('[data-lore-bulk-delete]',bar).addEventListener('click',event=>{
+      q('[data-lore-bulk-delete]',bar).addEventListener('click',async event=>{
         const button=event.currentTarget;if(!selectedLoreIndexes.size)return;
         const key='lore:bulk:'+qa([...selectedLoreIndexes].map(i=>`.lore-item[data-lore-source-index="${i}"]`).join(',')).length;
         if(deleteArm?.key!==key||deleteArm.expiresAt<Date.now()){armDelete(button,key);return}
@@ -150,7 +150,7 @@
         const indexes=[...selectedLoreIndexes].sort((a,b)=>b-a);
         const names=indexes.map(index=>moduleName(q(`.lore-item[data-lore-source-index="${index}"]`))).filter(Boolean);
         const preview=names.slice(0,5).join('、')+(names.length>5?` 等 ${names.length} 条`:'');
-        if(!window.confirm(`最后确认：删除 ${indexes.length} 条世界书？\n${preview}\n此操作会立即从当前编辑内容中移除这些条目。`))return;
+        if(!await (globalThis.Zaojing?.uiDialog?.confirm?globalThis.Zaojing.uiDialog.confirm(`最后确认：删除 ${indexes.length} 条世界书？\n${preview}\n此操作会立即从当前编辑内容中移除这些条目。`,{title:'删除世界书',okText:'确认删除',danger:true}):Promise.resolve(window.confirm(`最后确认：删除 ${indexes.length} 条世界书？\n${preview}\n此操作会立即从当前编辑内容中移除这些条目。`))))return;
         globalThis.Zaojing.integrationHost.removeLore(indexes);
         selectedLoreIndexes.clear();loreSelectionMode=false;setTimeout(enhanceAll,0);
       });

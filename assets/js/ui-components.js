@@ -992,6 +992,13 @@
         computed: {
             selectedModel() {
                 return this.target === 'quickModels' ? this.draftSlotModels[this.activeSlot] : this.currentModel;
+            },
+            manualModelCandidate() {
+                if (this.target === 'memoryEmbeddingModel') return '';
+                const typed = String(this.searchQuery || '').trim();
+                if (!typed || /\s/.test(typed)) return '';
+                if (this.models.some(model => model && model.id === typed)) return '';
+                return typed;
             }
         },
         watch: {
@@ -1071,8 +1078,10 @@
                                 <svg class="pointer-events-none absolute left-3.5 top-3 h-5 w-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="m21 21-5-5m2-6a7 7 0 11-14 0 7 7 0 0114 0z"></path>
                                 </svg>
-                                <input :value="searchQuery" @input="$emit('update:search-query', $event.target.value)" type="text" aria-label="搜索模型"
-                                    autocomplete="off" spellcheck="false" :placeholder="target === 'memoryEmbeddingModel' ? '仅显示向量模型' : '搜索模型名称…'"
+                                <input :value="searchQuery" @input="$emit('update:search-query', $event.target.value)"
+                                    @keydown.enter.prevent="manualModelCandidate && chooseModel(manualModelCandidate)"
+                                    type="text" aria-label="搜索模型"
+                                    autocomplete="off" spellcheck="false" :placeholder="target === 'memoryEmbeddingModel' ? '仅显示向量模型' : '搜索或直接输入模型名称…'"
                                     :readonly="target === 'memoryEmbeddingModel'"
                                     :title="target === 'memoryEmbeddingModel' ? '仅显示 embedding 模型' : ''"
                                     class="h-11 w-full min-w-0 rounded-xl border border-gray-200 bg-gray-50 py-2 pl-11 pr-11 text-base text-gray-800 placeholder-gray-400 transition-colors focus:border-primary-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-100 sm:text-sm">
@@ -1115,7 +1124,15 @@
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="m6 12 4 4 8-8"></path>
                                 </svg>
                             </button>
-                            <div v-if="models.length === 0" class="flex min-h-full flex-col items-center justify-center gap-2 px-4 py-8 text-center text-sm text-gray-500">
+                            <button v-if="manualModelCandidate" type="button" @click="chooseModel(manualModelCandidate)"
+                                class="mb-2 flex w-full items-center justify-between gap-3 rounded-xl border border-dashed border-primary-300 bg-primary-50/40 px-3.5 py-2.5 text-left transition-colors hover:border-primary-400 hover:bg-primary-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500">
+                                <span class="min-w-0 flex-1">
+                                    <span class="block text-sm font-semibold text-primary-800 [overflow-wrap:anywhere]">直接使用「{{ manualModelCandidate }}」</span>
+                                    <span class="block text-[11px] text-gray-500">适配未返回模型列表或自定义接入点的模型名</span>
+                                </span>
+                                <span class="shrink-0 text-xs font-semibold text-primary-700">使用</span>
+                            </button>
+                            <div v-if="models.length === 0 && !manualModelCandidate" class="flex min-h-full flex-col items-center justify-center gap-2 px-4 py-8 text-center text-sm text-gray-500">
                                 <svg class="h-9 w-9 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="m21 21-5-5m2-6a7 7 0 11-14 0 7 7 0 0114 0z"></path>
                                 </svg>

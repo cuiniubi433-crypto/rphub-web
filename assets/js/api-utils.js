@@ -118,7 +118,11 @@
         try {
             const response = await fetch(options.url, {
                 method: options.body === undefined ? 'GET' : 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.apiKey}` },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(options.apiKey ? { Authorization: `Bearer ${options.apiKey}` } : {}),
+                    ...(options.headers && typeof options.headers === 'object' ? options.headers : {})
+                },
                 ...(options.body === undefined ? {} : { body: payloadText }),
                 signal: controller.signal
             });
@@ -227,9 +231,17 @@
             if (nativeCalls.length && (result.finishReason === 'content_filter' || refusal.trim())) throw new Error('API 已停止工具输出');
             if (result.toolCalls.length) {
                 // 工具调用必须保留服务端 ID；伪造 ID 会破坏下一轮的调用/结果配对。
-                if (replyCalls.length || result.toolCalls.some(call => !call.id || call.type !== 'function' || !call.function.name)
-                    || new Set(result.toolCalls.map(call => call.id)).size !== result.toolCalls.length) {
-                    throw new Error('API 返回的工具调用不完整或混用了回复工具，请重新尝试');
+                if (!options.allowLooseToolCalls) {
+                    if (replyCalls.length || result.toolCalls.some(call => !call.id || call.type !== 'function' || !call.function.name)
+                        || new Set(result.toolCalls.map(call => call.id)).size !== result.toolCalls.length) {
+                        throw new Error('API 返回的工具调用不完整或混用了回复工具，请重新尝试');
+                    }
+                } else {
+                    result.toolCalls = result.toolCalls.map((call, idx) => ({
+                        ...call,
+                        id: call.id || `loose_call_${idx + 1}`,
+                        type: call.type || 'function'
+                    }));
                 }
                 result.assistantMessage = { role: 'assistant', content: plainContent || null, ...assistantMetadata,
                     tool_calls: result.toolCalls.map(({ index, ...call }) => call) };
@@ -344,7 +356,7 @@
                     tools,
                     tool_choice: options.requireTool || (options.replyInTool && options.tools?.length) ? 'required'
                         : options.replyInTool ? { type: 'function', function: { name: replyTool.function.name } } : 'auto',
-                    parallel_tool_calls: false
+                    ...(options.parallelToolCalls === true ? { parallel_tool_calls: true } : { parallel_tool_calls: false })
                 } : {}),
                 stream: !!options.stream,
                 ...(options.stream ? { stream_options: { include_usage: true } } : {})

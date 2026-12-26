@@ -236,8 +236,38 @@
         return rule + '。';
     }
 
+    function stripThinkingText(text, { streaming = false } = {}) {
+        let s = String(text || '');
+        if (!s || !s.includes('<')) return s;
+        const tokenRe = /<\s*(\/?)\s*(cot|thinking|think|thought)(?:\b[^>]*)?>/gi;
+        const openStack = [];
+        let out = '';
+        let cursor = 0;
+        let hasMatchedOpen = false;
+        for (const m of s.matchAll(tokenRe)) {
+            if (!openStack.length) out += s.slice(cursor, m.index);
+            const isClose = Boolean(m[1]);
+            const tag = m[2].toLowerCase();
+            if (!isClose) {
+                hasMatchedOpen = true;
+                openStack.push(tag);
+            } else if (openStack.length) {
+                const idx = openStack.lastIndexOf(tag);
+                if (idx >= 0) openStack.splice(idx);
+            } else if (!hasMatchedOpen && out.length <= 8000) {
+                out = '';
+            }
+            cursor = m.index + m[0].length;
+        }
+        if (!openStack.length) out += s.slice(cursor);
+        if (streaming) {
+            out = out.replace(/<\s*\/?\s*(?:c|co|cot|t|th|thi|thin|think|thinki|thinkin|thinking|tho|thou|thoug|though|thought)?\s*$/i, '');
+        }
+        return out.replace(/^\s+/, '');
+    }
+
     function parseNotes(text) {
-        const raw = String(text || '');
+        const raw = stripThinkingText(text, { streaming: false });
         const at = raw.indexOf(NOTE_MARK);
         if (at < 0) return { body: raw.trim(), notes: '' };
         return { body: raw.slice(0, at).trim(), notes: raw.slice(at + NOTE_MARK.length).trim() };
@@ -987,6 +1017,7 @@
         reviseMessages,
         reviewMessages,
         parseNotes,
+        stripThinkingText,
         splitScenes,
         PLOT_STATUS,
         ARC_LABELS, eventLines,

@@ -7,12 +7,29 @@
  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  function orderControls(index,total){return '<div class="wb-order-controls" role="group" aria-label="条目排序"><button type="button" data-book-move="-1" '+(index===0?'disabled':'')+'>上移</button><button type="button" data-book-move="1" '+(index===total-1?'disabled':'')+'>下移</button><span class="wb-order-target"><span>移至</span><input type="number" data-book-position aria-label="目标条目位置" min="1" max="'+total+'" value="'+(index+1)+'"><button type="button" data-book-to>移动</button></span></div>';}
  function renumber(card){
-  const rows=entries(card),meta=card.data.extensions.rp_studio,groups=new Map();
-  rows.forEach((row,index)=>{const key=String(row.id);groups.set(key,[...(groups.get(key)||[]),index+1]);});
+  const rows=entries(card);
+  card.data.extensions=card.data.extensions||{};
+  const meta=card.data.extensions.rp_studio=card.data.extensions.rp_studio||{};
+  const groups=new Map();
+  let nextNum=1;
+  const newIds=rows.map(row=>{const idStr=String(row.id??'');return idStr.startsWith('rp-studio-')?idStr:nextNum++;});
+  rows.forEach((row,index)=>{
+   const newId=newIds[index];
+   for(const raw of [row.id,row.uid]){
+    if(raw===undefined||raw===null||raw==='')continue;
+    const key=String(raw);
+    const list=groups.get(key)||[];
+    if(!list.includes(newId))list.push(newId);
+    groups.set(key,list);
+   }
+  });
   const map=id=>{const matches=groups.get(String(id));if(!matches)throw Error('大纲引用了不存在的条目 ID '+id+'，请先修正引用');if(matches.length!==1)throw Error('重复 ID '+id+' 被设定账本或大纲引用，无法确定归属；本次未保存，请先明确对应条目');return matches[0];};
   for(const row of meta.pipeline?.outline||[])if(row.entryId!=null)row.entryId=map(row.entryId);
   if(meta.agentLedger){meta.agentLedger.facts=(meta.agentLedger.facts||[]).filter(fact=>groups.has(String(fact.ownerId)));for(const fact of meta.agentLedger.facts)fact.ownerId=String(map(fact.ownerId));const indexed={};for(const [id,value] of Object.entries(meta.agentLedger.indexed||{})){const matches=groups.get(id);if(matches?.length===1)indexed[String(matches[0])]=value;}meta.agentLedger.indexed=indexed;}
-  rows.forEach((row,index)=>{row.id=index+1;});
+  if(meta.consistency?.facts){meta.consistency.facts=meta.consistency.facts.filter(fact=>groups.has(String(fact.ownerId)));for(const fact of meta.consistency.facts)fact.ownerId=String(map(fact.ownerId));}
+  if(meta.consistency?.valueReviews){for(const rv of Object.values(meta.consistency.valueReviews)){if(rv?.expected?.ownerId!=null&&groups.has(String(rv.expected.ownerId)))rv.expected.ownerId=String(map(rv.expected.ownerId));if(rv?.actual?.ownerId!=null&&groups.has(String(rv.actual.ownerId)))rv.actual.ownerId=String(map(rv.actual.ownerId));}}
+  if(meta.worldbookExpansion?.outline){for(const row of meta.worldbookExpansion.outline)if(row.entryId!=null&&groups.has(String(row.entryId)))row.entryId=map(row.entryId);}
+  rows.forEach((row,index)=>{const nid=newIds[index];row.id=nid;if('uid' in row)row.uid=nid;});
  }
  function apply(card,edit,normalize){
   if(signature(card)!==edit.expected)throw Error('世界书已发生变化，请重新打开预览后操作。');
@@ -21,7 +38,7 @@
   const order=edit.order||book.entries.map((_,index)=>index);
   if(!Array.isArray(order)||order.length!==book.entries.length||new Set(order).size!==order.length||order.some(index=>!Number.isInteger(index)||index<0||index>=book.entries.length))throw Error('排序列表无效，请重新打开预览');
   book.entries=order.filter(index=>!drop.has(index)).map(index=>book.entries[index]);
-  let nextId=Math.max(0,...entries(card).map(e=>Number(e.id)||0))+1;
+  let nextId=Math.max(0,...entries(card).map(e=>Number(e.id)||0),...entries(card).map(e=>Number(e.uid)||0))+1;
   for(const item of edit.add||[]){
    if(!String(item.title||'').trim()||!String(item.content||'').trim())throw Error('新增条目需要填写标题和正文。');
    book.entries.push(normalize({id:nextId++,comment:item.title.trim(),content:item.content.trim(),keys:String(item.keys||'').split(/[,，\n]/).map(s=>s.trim()).filter(Boolean),enabled:true,extensions:{rp_studio:{category:item.category||'world'}}}));
@@ -34,7 +51,8 @@
   if(state.board){for(const id of removedOutlines)delete state.board.entries?.[id];for(const key of ['pending','deferred'])if(Array.isArray(state.board[key]))state.board[key]=state.board[key].flatMap(row=>{if(!Array.isArray(row.outlineIds)||!row.outlineIds.length)return [row];const outlineIds=row.outlineIds.filter(id=>!removedOutlines.includes(id));return outlineIds.length?[{...row,outlineIds}]:[];});}
   if(edit.renumber===true)renumber(copy);
   if(edit.sortValues===true)book.entries.forEach((entry,index)=>{entry.insertion_order=index+1;if('order' in entry)entry.order=index+1;if(entry.extensions&&'order' in entry.extensions)entry.extensions.order=index+1;if(entry.extensions&&'insertion_order' in entry.extensions)entry.extensions.insertion_order=index+1;});
-  if(removed.length||(edit.add||[]).length||edit.order||edit.renumber||edit.sortValues)meta.worldbookReviewEdited=true;
+  const orderChanged=Array.isArray(edit.order)&&edit.order.some((idx,pos)=>idx!==pos);
+  if(removed.length||(edit.add||[]).length||orderChanged||edit.renumber||edit.sortValues)meta.worldbookReviewEdited=true;
   return copy;
  }
  function gate(card,onConfirm,opts={}){

@@ -3,16 +3,10 @@
  * 2. Routes cross-origin AI requests through parent MyRP's Android native streaming bridge (background keep-alive)
  * 3. Routes blob:/data: card exports directly to parent MyRP's Android MediaStore download saver
  * 4. Shares MyRP API/model config, dark theme, Lighthouse penName, lossless import, and 2-way Chat/Novel/Plaza export
- *
- * PORTED FOR PLAIN BROWSERS (static web project, no Android shell, no parent page):
- * every host-shell capability above now has a no-host branch. hostBridgeAvailable()
- * decides between them; without a host the shim behaves as the standalone web studio
- * (same-origin fetch, standard <a download>, no cross-window UI). Nothing was removed:
- * inside the MyRP shell every original code path still runs unchanged.
  */
 (() => {
     'use strict';
-    window.MOJAN_BUILD = { version: '1.24.3-myrp', ported: 'web-standalone' };
+    window.MOJAN_BUILD = { version: '1.24.5-myrp' };
 
     const rawGetItem = Storage.prototype.getItem;
     const rawSetItem = Storage.prototype.setItem;
@@ -39,24 +33,13 @@
         catch (_) { return null; }
     }
 
-    // --- Host-bridge detection (browser standalone degradation) --------------
-    // The shim was written for the MyRP Android shell, which always hosts this
-    // studio inside a parent page exposing MyRPBridge / MyRPTrinity /
-    // MyRPNativeFetch. Opened directly (own tab) or inside a plain <iframe> of a
-    // normal web page none of those exist. hostBridgeAvailable() is the single
-    // switch every bridge-dependent feature below branches on; when it is false
-    // we fall back to plain browser behaviour instead of throwing.
+    // 独立网页版 / 无原生外壳降级开关（适配 RP Hub 网页宿主与独立浏览器打开）。
     function hostBridgeAvailable() {
         try { return Boolean(getParentBridge() || getTrinity() || getParentNativeFetch()); }
         catch (_) { return false; }
     }
     const HAS_HOST_BRIDGE_NOW = hostBridgeAvailable();
     window.MOJAN_HOST_BRIDGE = HAS_HOST_BRIDGE_NOW;
-    // "Packaged app" mode means: run the studio's code bundle downloaded from
-    // the Lighthouse site, swap in its remote agent.css and send /api/forum/*
-    // to the public site. That only makes sense inside the shell; standalone
-    // keeps the studio's own web mode (same-origin /api/*, answered offline by
-    // localApi() below, local agent.css). An explicit override is honoured.
     window.MOJAN_WEB_STANDALONE = window.MOJAN_WEB_STANDALONE === undefined
         ? !HAS_HOST_BRIDGE_NOW
         : Boolean(window.MOJAN_WEB_STANDALONE);
@@ -120,14 +103,14 @@
                         try { bodyVal = JSON.parse(rawBody); } catch (_) { bodyVal = rawBody; }
                     }
                 }
-                return await nf.request({ url: req.url, method, headers: hdrs, apiKey, body: bodyVal }, req.signal);
+                return await nf.request({ url: req.url, method, headers: hdrs, apiKey, body: bodyVal, bgNotify: false }, req.signal);
             }
             try {
                 return await realFetch(req);
             } catch (err) {
                 if (err?.name === 'AbortError' || req.signal?.aborted) throw err;
                 if (method === 'GET' || method === 'HEAD') {
-                    return await nf.request({ url: req.url, method, headers: hdrs }, req.signal);
+                    return await nf.request({ url: req.url, method, headers: hdrs, bgNotify: false }, req.signal);
                 }
                 throw err;
             }
@@ -164,24 +147,44 @@
     }
 
     function forwardBlobDownload(anchor) {
-        // No host shell: nothing to forward to. Returning false leaves the
-        // native <a download> behaviour untouched (standard browser download).
+        if (anchor.__myrpBypassShim) return false;
         if (!hostBridgeAvailable()) return false;
         const bridge = getParentBridge();
         if (!bridge || typeof bridge.saveBase64File !== 'function') return false;
         const href = anchor.getAttribute('href') || anchor.href || '';
         const name = anchor.getAttribute('download') || ('mojan-card-' + Date.now());
         if (!/^(blob|data):/.test(href)) return false;
-        realFetch(href).then(r => r.blob()).then(blob => {
+        const fallbackBrowserDownload = () => {
+            try {
+                anchor.__myrpBypassShim = true;
+                origClick.call(anchor);
+            } catch (_) {
+            } finally {
+                setTimeout(() => { try { delete anchor.__myrpBypassShim; } catch (_) {} }, 0);
+            }
+        };
+        realFetch(href).then(r => {
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.blob();
+        }).then(blob => {
             const reader = new FileReader();
             reader.onloadend = () => {
-                const res = String(reader.result || '');
-                const comma = res.indexOf(',');
-                const b64 = comma >= 0 ? res.slice(comma + 1) : res;
-                saveBase64ThroughBridge(bridge, b64, name, blob.type || 'application/octet-stream');
+                try {
+                    const res = String(reader.result || '');
+                    const comma = res.indexOf(',');
+                    const b64 = comma >= 0 ? res.slice(comma + 1) : res;
+                    saveBase64ThroughBridge(bridge, b64, name, blob.type || 'application/octet-stream');
+                } catch (err) {
+                    console.warn('[MojanShim] Bridge download failed, fallback:', err);
+                    fallbackBrowserDownload();
+                }
             };
+            reader.onerror = () => fallbackBrowserDownload();
             reader.readAsDataURL(blob);
-        }).catch(() => {});
+        }).catch((err) => {
+            console.warn('[MojanShim] Export blob read failed, fallback:', err);
+            fallbackBrowserDownload();
+        });
         return true;
     }
 
@@ -230,22 +233,18 @@
         };
     })();
 
-    // Only hijack anchor downloads when there is a shell to hand them to;
-    // in a plain browser the <a download> default already saves the file.
-    if (hostBridgeAvailable()) {
-        const origClick = HTMLAnchorElement.prototype.click;
-        HTMLAnchorElement.prototype.click = function () {
-            if (this.hasAttribute('download') && forwardBlobDownload(this)) return;
-            return origClick.apply(this, arguments);
-        };
-        document.addEventListener('click', (event) => {
-            const a = event.target?.closest?.('a[download]');
-            if (a && forwardBlobDownload(a)) {
-                event.preventDefault();
-                event.stopPropagation();
-            }
-        }, true);
-    }
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+        if (!this.__myrpBypassShim && this.hasAttribute('download') && forwardBlobDownload(this)) return;
+        return origClick.apply(this, arguments);
+    };
+    document.addEventListener('click', (event) => {
+        const a = event.target?.closest?.('a[download]');
+        if (a && !a.__myrpBypassShim && forwardBlobDownload(a)) {
+            event.preventDefault();
+            event.stopPropagation();
+        }
+    }, true);
 
     // --- Dark Theme Sync ---
     const darkStyle = document.createElement('style');
@@ -447,12 +446,269 @@
             #myrp-ui-lib-modal { align-items: end; padding: 0; }
             #myrp-ui-lib-modal .myrp-ui-lib-card { width: 100%; max-height: 88vh; border-radius: 16px 16px 0 0; }
         }
+        /* Embedded Mojan Image Generation Workspace & Chat Dock */
+        #myrp-mojan-chat-img-dock {
+            flex: none;
+            margin: 0 12px 6px;
+            padding: 8px 10px;
+            border-radius: 12px;
+            border: 1px solid var(--ag-line, #ddd2bf);
+            background: var(--ag-panel, #fbf8f1);
+            color: var(--ag-ink, #211d18);
+            display: grid;
+            gap: 8px;
+        }
+        #myrp-mojan-chat-img-dock[hidden] { display: none !important; }
+        html.myrp-dark #myrp-mojan-chat-img-dock,
+        html.mj-dark #myrp-mojan-chat-img-dock {
+            background: #20232a;
+            border-color: #363c48;
+            color: #eef0f4;
+        }
+        .myrp-mj-dock-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12px;
+        }
+        .myrp-mj-dock-strip {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding-bottom: 2px;
+        }
+        .myrp-mj-dock-card {
+            flex: none;
+            width: 158px;
+            display: grid;
+            gap: 6px;
+            padding: 7px;
+            border-radius: 10px;
+            border: 1px solid rgba(128, 128, 128, 0.22);
+            background: rgba(255, 255, 255, 0.72);
+        }
+        html.myrp-dark .myrp-mj-dock-card,
+        html.mj-dark .myrp-mj-dock-card {
+            background: #282c35;
+            border-color: #3c4250;
+        }
+        .myrp-mj-dock-thumb {
+            width: 100%;
+            height: 120px;
+            border-radius: 7px;
+            object-fit: contain;
+            background: rgba(15, 23, 42, 0.16);
+            cursor: pointer;
+            display: block;
+        }
+        .myrp-mj-dock-prompt {
+            font-size: 11px;
+            line-height: 1.35;
+            opacity: 0.85;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .myrp-mj-dock-acts {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+        }
+        .myrp-mj-dock-acts button {
+            min-height: 24px;
+            padding: 2px 6px;
+            font-size: 11px;
+            border-radius: 6px;
+            border: 1px solid rgba(128, 128, 128, 0.28);
+            background: transparent;
+            color: inherit;
+            cursor: pointer;
+        }
+        .myrp-mj-dock-acts button.is-main {
+            background: #5c57b8;
+            border-color: #5c57b8;
+            color: #fff;
+        }
+        #myrp-mojan-img-modal {
+            position: fixed;
+            inset: 0;
+            z-index: 1460;
+            display: grid;
+            place-items: center;
+            padding: 16px;
+            background: rgba(15, 23, 42, 0.52);
+            box-sizing: border-box;
+        }
+        #myrp-mojan-img-modal[hidden] { display: none !important; }
+        #myrp-mojan-img-modal .myrp-mj-img-card {
+            width: min(740px, 100%);
+            max-height: min(90vh, 760px);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            border-radius: 16px;
+            border: 1px solid #d4d2c9;
+            background: #faf9f4;
+            color: #22231f;
+            box-shadow: 0 22px 60px rgba(0, 0, 0, 0.32);
+            box-sizing: border-box;
+        }
+        html.myrp-dark #myrp-mojan-img-modal .myrp-mj-img-card,
+        html.mj-dark #myrp-mojan-img-modal .myrp-mj-img-card {
+            background: #20232a;
+            color: #eef0f4;
+            border-color: #363c48;
+        }
+        #myrp-mojan-img-modal .myrp-mj-img-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+            padding: 12px 16px;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+        }
+        #myrp-mojan-img-modal .myrp-mj-img-body {
+            flex: 1;
+            min-height: 0;
+            overflow: auto;
+            padding: 14px 16px max(16px, env(safe-area-inset-bottom));
+            display: grid;
+            gap: 12px;
+        }
+        .myrp-mj-img-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 8px;
+        }
+        .myrp-mj-preview-box {
+            min-height: 200px;
+            max-height: min(60vh, 520px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 12px;
+            border: 1px dashed rgba(128, 128, 128, 0.35);
+            background: rgba(128, 128, 128, 0.08);
+            overflow: auto;
+            padding: 8px;
+        }
+        .myrp-mj-preview-box img {
+            width: auto;
+            height: auto;
+            max-width: 100%;
+            max-height: min(56vh, 488px);
+            border-radius: 8px;
+            object-fit: contain;
+            display: block;
+            cursor: zoom-in;
+        }
+        .myrp-mj-history-strip {
+            display: flex;
+            gap: 8px;
+            overflow-x: auto;
+            padding: 4px 0;
+        }
+        .myrp-mj-history-item {
+            position: relative;
+            flex: none;
+            width: 66px;
+            height: 82px;
+            border-radius: 8px;
+            overflow: hidden;
+            border: 2px solid transparent;
+            cursor: pointer;
+            padding: 0;
+            background: rgba(15, 23, 42, 0.16);
+        }
+        .myrp-mj-history-item.is-active {
+            border-color: #5c57b8;
+        }
+        .myrp-mj-history-item img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            display: block;
+        }
+        #myrp-mj-lightbox {
+            position: fixed;
+            inset: 0;
+            z-index: 1620;
+            display: flex;
+            flex-direction: column;
+            background: rgba(9, 12, 20, 0.92);
+            color: #f8fafc;
+            box-sizing: border-box;
+        }
+        .myrp-mj-lb-bar {
+            flex: none;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 10px 14px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+        }
+        .myrp-mj-lb-bar button {
+            min-height: 30px;
+            padding: 4px 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(255, 255, 255, 0.28);
+            background: rgba(255, 255, 255, 0.1);
+            color: #fff;
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .myrp-mj-lb-stage {
+            flex: 1;
+            min-height: 0;
+            overflow: auto;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 12px;
+            -webkit-overflow-scrolling: touch;
+        }
+        .myrp-mj-lb-stage.is-native {
+            display: block;
+            text-align: center;
+        }
+        .myrp-mj-lb-stage img {
+            max-width: 96vw;
+            max-height: 84vh;
+            width: auto;
+            height: auto;
+            object-fit: contain;
+            border-radius: 8px;
+            display: block;
+            margin: 0 auto;
+        }
+        .myrp-mj-lb-stage.is-native img {
+            max-width: none;
+            max-height: none;
+        }
+        @media (max-width: 600px) {
+            #myrp-mojan-img-modal { align-items: end; padding: 0; }
+            #myrp-mojan-img-modal .myrp-mj-img-card { width: 100%; max-height: 92vh; border-radius: 16px 16px 0 0; }
+            .myrp-mj-img-grid { grid-template-columns: 1fr; }
+        }
     `;
     (document.head || document.documentElement).appendChild(darkStyle);
 
-    function applyDarkTheme(themeValue) {
-        let dark = themeValue === 'dark';
-        if (themeValue === undefined) {
+    function applyDarkTheme(themeValue, options = {}) {
+        const explicit = Boolean(options && options.explicit);
+        let savedMojan = '';
+        try { savedMojan = rawGetItem.call(localStorage, 'zaojingtai.agent-theme') || ''; } catch (_) {}
+        let dark = false;
+        if (explicit && (themeValue === 'dark' || themeValue === 'light')) {
+            dark = themeValue === 'dark';
+            try { rawSetItem.call(localStorage, 'zaojingtai.agent-theme', themeValue); } catch (_) {}
+        } else if (savedMojan === 'dark' || savedMojan === 'light') {
+            dark = savedMojan === 'dark';
+        } else if (themeValue === 'dark' || themeValue === 'light') {
+            dark = themeValue === 'dark';
+        } else {
             try {
                 const pDoc = window.parent && window.parent !== window ? window.parent.document.documentElement : null;
                 dark = Boolean(pDoc && (pDoc.dataset.appTheme === 'dark' || pDoc.classList.contains('dark')));
@@ -460,9 +716,24 @@
         }
         document.documentElement.classList.toggle('myrp-dark', dark);
         document.documentElement.classList.toggle('mj-dark', dark);
-        document.getElementById('lh-agent')?.classList.toggle('ag-dark', dark);
+        const agRoot = document.getElementById('lh-agent');
+        if (agRoot) {
+            agRoot.classList.toggle('ag-dark', dark);
+            const btn = agRoot.querySelector('[data-ag="theme"]');
+            if (btn) btn.textContent = dark ? '浅色' : '深色';
+        }
     }
     applyDarkTheme();
+    document.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('#lh-agent [data-ag="theme"]') : null;
+        if (!btn) return;
+        setTimeout(() => {
+            const agRoot = document.getElementById('lh-agent');
+            const isDark = Boolean(agRoot && agRoot.classList.contains('ag-dark'));
+            document.documentElement.classList.toggle('myrp-dark', isDark);
+            document.documentElement.classList.toggle('mj-dark', isDark);
+        }, 0);
+    }, false);
 
     // --- Wait for Mojan Workbench Ready ---
     function waitForMojanReady(timeoutMs = 20000) {
@@ -506,25 +777,38 @@
         catch (_) {}
     }
 
+    function markMojanIndependentApi() {
+        if (!useParentApiEnabled()) return;
+        setUseParentApiEnabled(false);
+        const cb = document.getElementById('myrp-sync-api-toggle');
+        if (cb) cb.checked = false;
+    }
+
     async function applySharedApiConfig(cfg, force = false) {
         if (!cfg || (!force && !useParentApiEnabled())) return false;
+        const incomingBase = String(cfg.mojanBase || '').trim();
+        const incomingKey = String(cfg.apiKey || '').trim();
+        if (!force && !incomingKey && !incomingBase) return false;
         let Z;
         try { Z = await waitForMojanReady(); } catch (_) { return false; }
 
         let current = {};
         try { current = JSON.parse(localStorage.getItem('zaojingtai.settings') || '{}') || {}; } catch (_) {}
-        const base = cfg.mojanBase || current.base || 'https://sta1n.ai/v1';
+        if (!force && (current.charity === true || current.mode === 'charity')) return false;
+        const base = incomingBase || current.base || 'https://sta1n.ai/v1';
         const mode = /^http:\/\//i.test(base) ? 'local' : 'cloud';
         const preservedModel = String(current.model || getPinnedMojanModel() || '').trim();
         const nextModel = (force || !preservedModel)
             ? String(cfg.model || preservedModel || '').trim()
             : preservedModel;
+        const existingKey = String(current.key || '').trim();
+        const nextKey = incomingKey ? incomingKey : existingKey;
 
         const next = {
             ...current,
             mode,
             base,
-            key: cfg.apiKey !== undefined ? cfg.apiKey : (current.key || ''),
+            key: nextKey,
             model: nextModel
         };
         try { localStorage.setItem('zaojingtai.settings', JSON.stringify(next)); } catch (_) {}
@@ -568,8 +852,6 @@
     }
 
     function mountModelSyncToggle() {
-        // This box mirrors the parent app's API config into the studio. There is
-        // no parent config to mirror standalone, so do not mount a dead control.
         if (!hostBridgeAvailable()) return;
         const modelSection = document.querySelector('[data-settings-section="model"]');
         if (!modelSection || modelSection.querySelector('#myrp-mojan-api-sync-box')) return;
@@ -582,7 +864,7 @@
                 <span>自动同步 MyRP 主界面接口与密钥（保留墨匠自选模型）</span>
             </label>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <small class="fine" style="margin:0;">从聊天切回墨匠时仅同步接口地址与密钥，不会覆盖你在墨匠里选好的模型；如需把主界面模型也同步过来，点右侧按钮。</small>
+                <small class="fine" style="margin:0;">从聊天切回墨匠时仅同步接口地址与密钥，不会覆盖你在墨匠里选好的模型；在墨匠里手动保存密钥、读取模型或切换槽位后会自动暂切为独立配置防止被覆盖，需要同步主界面时可点右侧按钮。</small>
                 <button type="button" class="secondary" id="myrp-sync-api-now" style="min-height:36px;padding:6px 12px;font-size:12px;">立即同步一次</button>
             </div>
         `;
@@ -863,7 +1145,7 @@
         return { card, avatarDataUrl, mojanProjectId, link };
     }
 
-    function sendCardToChat(mode) {
+    function sendCardToChat(mode, options = {}) {
         return new Promise((resolve) => {
             const snap = captureMojanPayload();
             if (!snap || !snap.card?.data?.name) {
@@ -871,8 +1153,7 @@
                 resolve({ ok: false });
                 return;
             }
-            // No host page to receive MOJAN_IMPORT_CARD_TO_CHAT: fail soft.
-            if (!hostBridgeAvailable()) {
+            if (!window.parent || window.parent === window) {
                 resolve({ ok: false });
                 return;
             }
@@ -881,25 +1162,34 @@
                 window.removeEventListener('message', onReply);
                 window.Zaojing?.integrationHost?.toast?.('导入聊天超时，请重试');
                 resolve({ ok: false });
-            }, 8000);
+            }, 35000);
             function onReply(ev) {
                 if (ev.data?.type === 'MOJAN_IMPORT_CARD_RESULT' && ev.data.requestId === requestId) {
                     clearTimeout(timer);
                     window.removeEventListener('message', onReply);
                     if (ev.data.ok) {
-                        window.Zaojing?.integrationHost?.toast?.(
-                            mode === 'update'
-                                ? `已同步更新聊天角色「${ev.data.name}」（保留原有对话记录）`
-                                : `已导入「${ev.data.name}」到 MyRP 角色库`
-                        );
+                        let msg = `已导入「${ev.data.name}」到 MyRP 角色库`;
+                        if (ev.data.action === 'preview') {
+                            msg = `已打开「${ev.data.name}」的无损更新确认页，请核对模块后点确认`;
+                        } else if (mode === 'update' || ev.data.action === 'updated') {
+                            msg = `已同步当前卡「${ev.data.name}」（保留原有对话记录）`;
+                        }
+                        window.Zaojing?.integrationHost?.toast?.(msg);
                         refreshBridgeCards();
                     } else {
                         window.Zaojing?.integrationHost?.toast?.(ev.data.error || '导入失败');
+                        if (ev.data.deletedInChat) refreshBridgeCards();
                     }
                     resolve(ev.data);
                 }
             }
             window.addEventListener('message', onReply);
+            const projectName = String(
+                options.projectName
+                || window.Zaojing?.integrationHost?.projectName?.()
+                || snap.card?.data?.name
+                || ''
+            ).trim();
             window.parent.postMessage({
                 type: 'MOJAN_IMPORT_CARD_TO_CHAT',
                 requestId,
@@ -907,9 +1197,192 @@
                 card: snap.card,
                 avatarDataUrl: snap.avatarDataUrl,
                 mojanProjectId: snap.mojanProjectId,
-                chatUuid: snap.link?.chatUuid || ''
+                projectName,
+                chatUuid: String(options.chatUuid || snap.link?.chatUuid || '').trim()
             }, '*');
         });
+    }
+
+    function requestMyrpCharacters() {
+        return new Promise((resolve, reject) => {
+            if (!hostBridgeAvailable() || !window.parent || window.parent === window) {
+                resolve([]);
+                return;
+            }
+            const requestId = 'mj_chars_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+            const timer = setTimeout(() => {
+                window.removeEventListener('message', onReply);
+                reject(new Error('读取聊天角色列表超时，请重试'));
+            }, 5000);
+            function onReply(ev) {
+                if (ev.data?.type === 'MOJAN_MYRP_CHARS_LIST' && ev.data.requestId === requestId) {
+                    clearTimeout(timer);
+                    window.removeEventListener('message', onReply);
+                    if (ev.data.ok === false) {
+                        reject(new Error(ev.data.error || '读取聊天角色列表失败'));
+                    } else {
+                        resolve(Array.isArray(ev.data.characters) ? ev.data.characters : []);
+                    }
+                }
+            }
+            window.addEventListener('message', onReply);
+            window.parent.postMessage({ type: 'MOJAN_LIST_MYRP_CHARS', requestId }, '*');
+        });
+    }
+
+    function escBridgeHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, ch => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch]));
+    }
+
+    function openHotUpdateTargetPicker(snap, chars) {
+        const old = document.getElementById('myrp-mojan-hot-target-modal');
+        if (old) old.remove();
+
+        const cardNameLower = String(snap.card?.data?.name || '').trim().toLowerCase();
+        const linkedUuid = String(snap.link?.chatUuid || '').trim();
+        const rows = (Array.isArray(chars) ? chars : []).map(c => {
+            const isLinked = Boolean(linkedUuid && c.uuid === linkedUuid);
+            const isCurrent = Boolean(c.isCurrent);
+            const cNameLower = String(c.name || '').trim().toLowerCase();
+            const isSameName = Boolean(cardNameLower && (cNameLower === cardNameLower || cNameLower.includes(cardNameLower) || cardNameLower.includes(cNameLower)));
+            return { ...c, isLinked, isCurrent, isSameName };
+        });
+        rows.sort((a, b) => {
+            if (a.isLinked !== b.isLinked) return a.isLinked ? -1 : 1;
+            if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+            if (a.isSameName !== b.isSameName) return a.isSameName ? -1 : 1;
+            return 0;
+        });
+
+        const overlay = document.createElement('div');
+        overlay.id = 'myrp-mojan-hot-target-modal';
+        overlay.style.cssText = 'position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,0.52);display:flex;align-items:center;justify-content:center;padding:16px;';
+
+        const dialog = document.createElement('div');
+        dialog.style.cssText = 'width:100%;max-width:440px;max-height:82vh;display:flex;flex-direction:column;border-radius:16px;overflow:hidden;background:var(--ag-panel,#fbf8f1);color:var(--ag-ink,#211d18);border:1px solid var(--ag-line,#ddd2bf);box-shadow:0 20px 50px rgba(0,0,0,0.3);font-family:inherit;';
+
+        const head = document.createElement('div');
+        head.style.cssText = 'padding:14px 16px;border-bottom:1px solid var(--ag-line,#ddd2bf);display:flex;align-items:flex-start;justify-content:space-between;gap:10px;';
+        head.innerHTML = `
+            <div style="min-width:0;">
+                <div style="font-weight:700;font-size:15px;">选择要原地热更新的聊天角色</div>
+                <div style="font-size:12px;color:var(--ag-muted,#6d6356);margin-top:3px;line-height:1.45;">不会新建空白聊天；选中后会进入按模块对比确认页，完整保留聊天记录、分支与记忆。</div>
+            </div>
+            <button type="button" data-hot-close aria-label="关闭" style="border:none;background:transparent;color:var(--ag-muted,#6d6356);font-size:20px;line-height:1;cursor:pointer;padding:2px 6px;">×</button>
+        `;
+
+        const body = document.createElement('div');
+        body.style.cssText = 'padding:12px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;';
+
+        let query = '';
+        let searchInput = null;
+        if (rows.length > 6) {
+            searchInput = document.createElement('input');
+            searchInput.type = 'text';
+            searchInput.placeholder = '搜索已有角色名称…';
+            searchInput.style.cssText = 'width:100%;box-sizing:border-box;padding:8px 10px;border-radius:10px;border:1px solid var(--ag-line,#ddd2bf);background:var(--ag-bg,#fff);color:var(--ag-ink,#211d18);font-size:12.5px;';
+            body.appendChild(searchInput);
+        }
+
+        const listBox = document.createElement('div');
+        listBox.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+        body.appendChild(listBox);
+
+        const renderRows = () => {
+            listBox.replaceChildren();
+            const q = query.trim().toLowerCase();
+            const filtered = q ? rows.filter(r => String(r.name || '').toLowerCase().includes(q)) : rows;
+            if (!filtered.length) {
+                const empty = document.createElement('div');
+                empty.style.cssText = 'text-align:center;padding:20px 10px;font-size:12.5px;color:var(--ag-muted,#6d6356);';
+                empty.textContent = rows.length ? '没有找到匹配的已有角色' : '角色库里还没有可更新的聊天角色';
+                listBox.appendChild(empty);
+                return;
+            }
+            for (const item of filtered) {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;border:1px solid var(--ag-line,#ddd2bf);background:var(--ag-soft,#f4ede0);';
+                const badges = [
+                    item.isLinked ? '<span style="padding:1px 6px;border-radius:6px;font-size:10.5px;font-weight:700;background:#dcfce7;color:#15803d;">已关联</span>' : '',
+                    item.isCurrent ? '<span style="padding:1px 6px;border-radius:6px;font-size:10.5px;font-weight:700;background:#dbeafe;color:#1d4ed8;">当前正在聊</span>' : '',
+                    (!item.isLinked && item.isSameName) ? '<span style="padding:1px 6px;border-radius:6px;font-size:10.5px;font-weight:700;background:#fef3c7;color:#b45309;">同名</span>' : ''
+                ].filter(Boolean).join(' ');
+                row.innerHTML = `
+                    <div style="min-width:0;flex:1;">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <strong style="font-size:13px;word-break:break-word;">${escBridgeHtml(item.name)}</strong>
+                            ${badges}
+                        </div>
+                        <div style="font-size:11px;color:var(--ag-muted,#6d6356);margin-top:3px;">世界书 ${Number(item.worldInfoCount) || 0} 条 · 正则 ${Number(item.regexCount) || 0} 条</div>
+                    </div>
+                    <button type="button" data-hot-pick="${escBridgeHtml(item.uuid)}" style="flex:none;border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;background:#d97706;color:#fff;cursor:pointer;">热更新此角色</button>
+                `;
+                row.querySelector('[data-hot-pick]')?.addEventListener('click', () => {
+                    overlay.remove();
+                    sendCardToChat('lossless-update', { chatUuid: item.uuid });
+                });
+                listBox.appendChild(row);
+            }
+        };
+
+        if (searchInput) {
+            searchInput.addEventListener('input', () => {
+                query = searchInput.value || '';
+                renderRows();
+            });
+        }
+        renderRows();
+
+        const foot = document.createElement('div');
+        foot.style.cssText = 'padding:10px 16px;border-top:1px solid var(--ag-line,#ddd2bf);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+        foot.innerHTML = `
+            <button type="button" data-hot-new style="border:1px solid var(--ag-line,#ddd2bf);border-radius:10px;padding:6px 11px;font-size:12px;font-weight:600;background:transparent;color:var(--ag-ink,#211d18);cursor:pointer;">改为作为新角色导入开聊</button>
+            <button type="button" data-hot-close style="border:none;border-radius:10px;padding:6px 14px;font-size:12px;font-weight:600;background:var(--ag-soft,#ebe2d1);color:var(--ag-ink,#211d18);cursor:pointer;">取消</button>
+        `;
+
+        dialog.append(head, body, foot);
+        overlay.appendChild(dialog);
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay) overlay.remove();
+        });
+        dialog.querySelectorAll('[data-hot-close]').forEach(btn => btn.addEventListener('click', () => overlay.remove()));
+        dialog.querySelector('[data-hot-new]')?.addEventListener('click', () => {
+            overlay.remove();
+            sendCardToChat('new');
+        });
+        (document.body || document.documentElement).appendChild(overlay);
+    }
+
+    async function handleHotUpdateClick() {
+        const snap = captureMojanPayload();
+        if (!snap || !snap.card?.data?.name) {
+            window.Zaojing?.integrationHost?.toast?.('请先填写角色名称后再同步到聊天');
+            return;
+        }
+        let chars = [];
+        try {
+            chars = await requestMyrpCharacters();
+        } catch (err) {
+            window.Zaojing?.integrationHost?.toast?.(err?.message || '读取聊天角色列表失败');
+            return;
+        }
+        if (!chars.length) {
+            openHotUpdateTargetPicker(snap, chars);
+            return;
+        }
+        const linkedChar = snap.link?.chatUuid ? chars.find(c => c.uuid === snap.link.chatUuid) : null;
+        const currentChar = chars.find(c => c.isCurrent) || null;
+        if (linkedChar && (chars.length === 1 || linkedChar.isCurrent || !currentChar)) {
+            await sendCardToChat('lossless-update', { chatUuid: linkedChar.uuid });
+            return;
+        }
+        openHotUpdateTargetPicker(snap, chars);
     }
 
     function sendCardToNovel(action) {
@@ -919,6 +1392,7 @@
             return;
         }
         if (!hostBridgeAvailable()) return;
+        if (!window.parent || window.parent === window) return;
         window.parent.postMessage({
             type: 'MOJAN_OPEN_NOVEL_HANDOFF',
             action,
@@ -953,7 +1427,7 @@
             : document.querySelector('section[data-view="publish"] [data-action="export-json"]');
         if (exportBtn) exportBtn.click();
 
-        if (hostBridgeAvailable()) {
+        if (window.parent && window.parent !== window) {
             window.parent.postMessage({ type: 'MOJAN_OPEN_PLAZA_PACK' }, '*');
         }
     }
@@ -968,20 +1442,22 @@
         return `
             <p class="fine" style="margin:0 0 10px;" data-myrp-link-note>${linkNote.replace(/</g, '&lt;')}</p>
             <div class="stack" style="gap:8px;">
-                <button type="button" class="primary" data-myrp-act="chat-new">💬 一键导入 MyRP 开聊</button>
-                ${hasChat ? '<button type="button" class="secondary" data-myrp-act="chat-update">🔄 同步更新关联聊天角色</button>' : ''}
+                <button type="button" class="primary" data-myrp-act="chat-hot-update">🔄 热更新到已有聊天（保留记录）</button>
+                <button type="button" class="secondary" data-myrp-act="chat-new">➕ 作为新角色导入开聊</button>
                 <button type="button" class="secondary" data-myrp-act="novel-new">📖 一键孵化为小说新书</button>
                 <button type="button" class="secondary" data-myrp-act="novel-sync">${hasNovel ? '📚 回写设定到关联小说' : '📚 合并设定到已有小说'}</button>
+                <button type="button" class="secondary" data-myrp-act="img-studio">🎨 生图做封面/配图</button>
                 <button type="button" class="secondary" data-myrp-act="plaza-pack">🚀 一键备齐发卡包（去万相广场）</button>
             </div>
         `;
     }
 
     function wireBridgeButtons(container) {
+        container.querySelector('[data-myrp-act="chat-hot-update"]')?.addEventListener('click', () => handleHotUpdateClick());
         container.querySelector('[data-myrp-act="chat-new"]')?.addEventListener('click', () => sendCardToChat('new'));
-        container.querySelector('[data-myrp-act="chat-update"]')?.addEventListener('click', () => sendCardToChat('update'));
         container.querySelector('[data-myrp-act="novel-new"]')?.addEventListener('click', () => sendCardToNovel('new-book'));
         container.querySelector('[data-myrp-act="novel-sync"]')?.addEventListener('click', () => sendCardToNovel('sync-book'));
+        container.querySelector('[data-myrp-act="img-studio"]')?.addEventListener('click', () => openMojanImageWorkspace());
         container.querySelector('[data-myrp-act="plaza-pack"]')?.addEventListener('click', () => preparePlazaPack());
     }
 
@@ -1016,9 +1492,6 @@
     }
 
     function refreshBridgeCards() {
-        // "三端直通" bars only make sense with a host page listening for the
-        // postMessage replies. Standalone: clear anything mounted earlier and
-        // bail out instead of painting buttons that can never answer.
         if (!hostBridgeAvailable()) {
             ['myrp-mojan-agent-bridge', 'myrp-mojan-trinity-card', 'myrp-mojan-quick-bridge']
                 .forEach((id) => document.getElementById(id)?.remove());
@@ -1051,10 +1524,11 @@
                     <button type="button" data-myrp-bridge-toggle="agent" aria-expanded="${toggleExpanded}" style="${toggleBtnStyle}">${toggleLabel}</button>
                 </div>
                 <div class="ag-ui" data-myrp-bridge-body style="display:${collapsed ? 'none' : 'flex'};gap:6px;flex-wrap:wrap;">
-                    <button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="chat-new">💬 导入开聊</button>
-                    ${hasChat ? '<button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="chat-update">🔄 更新关联角色</button>' : ''}
+                    <button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="chat-hot-update">🔄 热更新已有聊天</button>
+                    <button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="chat-new">➕ 导为新角色</button>
                     <button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="novel-new">📖 孵化小说</button>
                     <button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="novel-sync">📚 回写小说</button>
+                    <button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="img-studio">🎨 生图/封面</button>
                     <button type="button" style="min-height:30px;padding:3px 9px;font-size:11.5px;" data-myrp-act="plaza-pack">🚀 发卡包</button>
                 </div>
             `;
@@ -1093,8 +1567,8 @@
                     <button type="button" data-myrp-bridge-toggle="quick" aria-expanded="${toggleExpanded}" style="${toggleBtnStyle}">${toggleLabel}</button>
                 </div>
                 <div data-myrp-bridge-body style="display:${collapsed ? 'none' : 'flex'};gap:6px;flex-wrap:wrap;">
-                    <button type="button" class="secondary" style="min-height:34px;padding:5px 10px;font-size:12px;" data-myrp-act="chat-new">💬 导入开聊</button>
-                    ${hasChat ? '<button type="button" class="secondary" style="min-height:34px;padding:5px 10px;font-size:12px;" data-myrp-act="chat-update">🔄 更新关联角色</button>' : ''}
+                    <button type="button" class="secondary" style="min-height:34px;padding:5px 10px;font-size:12px;" data-myrp-act="chat-hot-update">🔄 热更新已有聊天</button>
+                    <button type="button" class="secondary" style="min-height:34px;padding:5px 10px;font-size:12px;" data-myrp-act="chat-new">➕ 导为新角色</button>
                     <button type="button" class="secondary" style="min-height:34px;padding:5px 10px;font-size:12px;" data-myrp-act="novel-new">📖 孵化小说</button>
                     <button type="button" class="secondary" style="min-height:34px;padding:5px 10px;font-size:12px;" data-myrp-act="novel-sync">📚 回写小说</button>
                 </div>
@@ -1106,8 +1580,7 @@
 
     function requestMyrpUiTemplates() {
         return new Promise((resolve, reject) => {
-            // The template library lives in the MyRP parent; standalone it is empty.
-            if (!hostBridgeAvailable()) {
+            if (!hostBridgeAvailable() || !window.parent || window.parent === window) {
                 resolve([]);
                 return;
             }
@@ -1292,8 +1765,7 @@
     }
 
     function ensureMyrpUiLibraryButtons() {
-        // Import button needs the parent's template library; skip standalone.
-        if (!hostBridgeAvailable()) return;
+        if (!hostBridgeAvailable() || !window.parent || window.parent === window) return;
         const uiStack = document.querySelector('[data-creator-panel="ui"] .panel-title .stack');
         if (uiStack && !uiStack.querySelector('[data-myrp-ui-lib-btn]')) {
             const btn = document.createElement('button');
@@ -1327,17 +1799,841 @@
         }
     }
 
+    // --- #74 Embedded Mojan Image Generation Workspace & In-Chat Image Gen ---
+    const MJ_IMG_DB_NAME = 'MyRPMojanImageStudioDB';
+    const MJ_IMG_STORE = 'items';
+    let mjImgDbPromise = null;
+    let mjImgDraftPrompt = '';
+    let mjImgDraftNeg = '';
+    let mjImgDraftModel = '';
+    let mjImgDraftSize = '';
+    let mjImgDraftStyle = '';
+    let mjImgActiveId = '';
+    let mjImgGenerating = false;
+    let mjImgDockCollapsed = true;
+    let mjImgLastProjectId = '';
+
+    function openMojanImgDb() {
+        if (mjImgDbPromise) return mjImgDbPromise;
+        mjImgDbPromise = new Promise((resolve, reject) => {
+            if (typeof indexedDB === 'undefined') {
+                reject(new Error('no indexedDB'));
+                return;
+            }
+            const req = indexedDB.open(MJ_IMG_DB_NAME, 1);
+            req.onupgradeneeded = () => {
+                const db = req.result;
+                if (!db.objectStoreNames.contains(MJ_IMG_STORE)) {
+                    const st = db.createObjectStore(MJ_IMG_STORE, { keyPath: 'id' });
+                    st.createIndex('projectId', 'projectId');
+                }
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => { mjImgDbPromise = null; reject(req.error); };
+        });
+        return mjImgDbPromise;
+    }
+
+    async function listProjectGeneratedImages(projectId) {
+        const pid = String(projectId || 'default');
+        try {
+            const db = await openMojanImgDb();
+            return await new Promise((resolve) => {
+                const tx = db.transaction(MJ_IMG_STORE, 'readonly');
+                const idx = tx.objectStore(MJ_IMG_STORE).index('projectId');
+                const req = idx.getAll(pid);
+                req.onsuccess = () => {
+                    const arr = Array.isArray(req.result) ? req.result : [];
+                    arr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                    resolve(arr);
+                };
+                req.onerror = () => resolve([]);
+            });
+        } catch (_) {
+            return [];
+        }
+    }
+
+    async function saveProjectGeneratedImage(record) {
+        const pid = String(record?.projectId || 'default');
+        try {
+            const db = await openMojanImgDb();
+            const existing = await listProjectGeneratedImages(pid);
+            const tx = db.transaction(MJ_IMG_STORE, 'readwrite');
+            const store = tx.objectStore(MJ_IMG_STORE);
+            store.put(record);
+            if (existing.length >= 16) {
+                existing.slice(15).forEach(old => { if (old?.id) store.delete(old.id); });
+            }
+            await new Promise((res) => { tx.oncomplete = res; tx.onerror = res; });
+        } catch (_) {}
+    }
+
+    async function deleteProjectGeneratedImage(id) {
+        if (!id) return;
+        try {
+            const db = await openMojanImgDb();
+            const tx = db.transaction(MJ_IMG_STORE, 'readwrite');
+            tx.objectStore(MJ_IMG_STORE).delete(id);
+            await new Promise((res) => { tx.oncomplete = res; tx.onerror = res; });
+        } catch (_) {}
+    }
+
+    function sendParentRpc(type, payload, replyType, timeoutMs = 15000) {
+        return new Promise((resolve, reject) => {
+            if (!window.parent || window.parent === window) {
+                reject(new Error('当前不在 MyRP 主界面容器内'));
+                return;
+            }
+            const requestId = 'mj_rpc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+            const timer = setTimeout(() => {
+                window.removeEventListener('message', onReply);
+                reject(new Error('请求 MyRP 主应用超时，请稍后重试'));
+            }, timeoutMs);
+            function onReply(ev) {
+                if (ev.data?.type === replyType && ev.data.requestId === requestId) {
+                    clearTimeout(timer);
+                    window.removeEventListener('message', onReply);
+                    resolve(ev.data);
+                }
+            }
+            window.addEventListener('message', onReply);
+            window.parent.postMessage({ type, requestId, ...(payload || {}) }, '*');
+        });
+    }
+
+    async function requestMyrpImageConfig() {
+        try {
+            const res = await sendParentRpc('MOJAN_GET_IMAGE_GEN_CONFIG', {}, 'MOJAN_IMAGE_GEN_CONFIG_REPLY', 5000);
+            if (res?.ok && res.config) return res.config;
+        } catch (_) {}
+        const shared = getTrinity()?.getSharedApiConfig?.() || {};
+        return {
+            configured: Boolean(shared.imageGenKey),
+            providerLabel: shared.imageGenKey ? '已同步 MyRP 生图通道' : '尚未配置生图密钥',
+            canSwitchModel: true,
+            model: shared.imageModel || 'nai-diffusion-4-5-full',
+            models: [
+                { value: 'nai-diffusion-4-5-full', label: 'V4.5 完整版（-1）' },
+                { value: 'nai-diffusion-5-full', label: 'V5 完整版（-6）' }
+            ],
+            v5UnsupportedStyles: ['r18', 'lolita25d', 'anime'],
+            quota: null,
+            style: shared.imageStyle || 'vertical',
+            size: shared.imageSize || '竖图',
+            styles: [
+                { value: 'vertical', label: '韩漫小清新风' },
+                { value: 'comicDoujin', label: '动漫同人风' },
+                { value: 'galgame', label: 'GalGame风' },
+                { value: 'r18', label: '2.5D唯美风' },
+                { value: 'custom', label: '自定义' }
+            ],
+            sizes: [
+                { value: '竖图', label: '竖图' },
+                { value: '方图', label: '方图' },
+                { value: '横图', label: '横图' }
+            ],
+            hasKey: Boolean(shared.imageGenKey)
+        };
+    }
+
+    async function requestMyrpSetImageModel(model) {
+        try {
+            const res = await sendParentRpc('MOJAN_SET_IMAGE_MODEL', { model }, 'MOJAN_SET_IMAGE_MODEL_REPLY', 8000);
+            if (res?.ok) return res;
+        } catch (_) {}
+        return null;
+    }
+
+    async function requestMyrpChatLog() {
+        const res = await sendParentRpc('MOJAN_GET_MYRP_CHAT_LOG', {}, 'MOJAN_MYRP_CHAT_LOG_REPLY', 10000);
+        if (!res?.ok) {
+            throw new Error(res?.error || '读取 MyRP 当前聊天记录失败');
+        }
+        return res;
+    }
+    window.requestMyrpChatLog = requestMyrpChatLog;
+
+    async function requestMyrpImageGenerate(params) {
+        const res = await sendParentRpc('MOJAN_GENERATE_IMAGE', params, 'MOJAN_GENERATE_IMAGE_RESULT', 240000);
+        if (!res?.ok) {
+            const err = new Error(res?.error || '生图失败');
+            err.needSetup = Boolean(res?.needSetup);
+            throw err;
+        }
+        return res;
+    }
+
+    async function requestMyrpSaveToGallery(dataUrl) {
+        const cardName = window.Zaojing?.integrationHost?.getCard?.()?.data?.name || '墨匠创作';
+        const res = await sendParentRpc('MOJAN_SAVE_IMAGE_TO_GALLERY', { dataUrl, characterName: cardName }, 'MOJAN_SAVE_IMAGE_TO_GALLERY_RESULT', 10000);
+        if (!res?.ok) throw new Error(res?.error || '保存到画廊失败');
+        return res;
+    }
+
+    async function applyGeneratedImageAsCover(dataUrl) {
+        const Z = window.Zaojing;
+        if (!Z?.integrationHost?.setCover) throw new Error('墨匠工作台尚未就绪');
+        const b64 = await dataUrlToPngBase64(dataUrl);
+        if (!b64) throw new Error('无法转换生成图片为 PNG');
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const cardName = String(Z.integrationHost.getCard?.()?.data?.name || 'mojan').replace(/[\\/:*?"<>|]/g, '_');
+        const file = new File([bytes], `${cardName}-cover.png`, { type: 'image/png' });
+        await Z.integrationHost.setCover(file, false);
+        document.dispatchEvent(new Event('rp-card-changed'));
+        Z.integrationHost.toast?.('已设为当前角色卡封面，可直接导出 PNG');
+    }
+
+    function downloadGeneratedImage(dataUrl) {
+        const cardName = String(window.Zaojing?.integrationHost?.getCard?.()?.data?.name || 'mojan-art').replace(/[\\/:*?"<>|]/g, '_');
+        const filename = `${cardName}-${Date.now()}.png`;
+        const bridge = getParentBridge();
+        if (bridge && typeof bridge.saveBase64File === 'function' && String(dataUrl || '').startsWith('data:')) {
+            const comma = dataUrl.indexOf(',');
+            const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+            if (b64) {
+                saveBase64ThroughBridge(bridge, b64, filename, 'image/png');
+                window.Zaojing?.integrationHost?.toast?.('已开始保存图片到设备');
+                return;
+            }
+        }
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => a.remove(), 400);
+    }
+
+    function buildPromptDraftFromCurrentCard() {
+        const card = window.Zaojing?.integrationHost?.getCard?.();
+        const d = card?.data || {};
+        const savedPrompt = String(d.extensions?.rp_studio?.coverPrompt || '').trim();
+        if (savedPrompt) return savedPrompt;
+        const name = String(d.name || '').trim();
+        const desc = String(d.description || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+        const pers = String(d.personality || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        const scen = String(d.scenario || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        const parts = [
+            name ? `character portrait of ${name}` : '',
+            desc,
+            pers,
+            scen ? `background: ${scen}` : ''
+        ].filter(Boolean);
+        return parts.join(', ').slice(0, 600);
+    }
+
+    async function polishPromptWithMojanAI(rawText) {
+        const Z = window.Zaojing;
+        if (!Z?.integrationHost?.agent?.chat) throw new Error('墨匠对话接口尚未就绪');
+        const messages = [
+            {
+                role: 'system',
+                content: 'You are a visual prompt engineer. Convert the user character/scene idea into one clean single-line English Danbooru-style image tag prompt (appearance, outfit, expression, pose, lighting, background, composition). Output ONLY comma-separated English tags, no explanation, no quotes, <= 120 words.'
+            },
+            { role: 'user', content: String(rawText || '').slice(0, 1500) }
+        ];
+        const out = await Z.integrationHost.agent.chat(messages, {});
+        const cleaned = String(out || '').replace(/```[\s\S]*?```/g, '').replace(/[\r\n]+/g, ', ').replace(/^["'`]+|["'`]+$/g, '').trim();
+        if (!cleaned) throw new Error('AI 未返回有效提示词');
+        return cleaned.slice(0, 600);
+    }
+
+    async function renderChatImageDock(liveStatusText = '') {
+        const main = document.querySelector('#lh-agent .ag-main');
+        const composerWrap = document.querySelector('#lh-agent .ag-composer-wrap');
+        if (!main || !composerWrap) return;
+        let dock = document.getElementById('myrp-mojan-chat-img-dock');
+        if (!dock) {
+            dock = document.createElement('section');
+            dock.id = 'myrp-mojan-chat-img-dock';
+            dock.setAttribute('aria-label', '会话内生图记录');
+            composerWrap.before(dock);
+        }
+        const pid = window.Zaojing?.integrationHost?.projectId?.() || 'default';
+        const items = (await listProjectGeneratedImages(pid)).filter(x => x && x.source === 'chat');
+        if (!items.length && !liveStatusText) {
+            if (dock.hidden && !dock.childNodes.length) return;
+            dock.hidden = true;
+            dock.innerHTML = '';
+            return;
+        }
+        dock.hidden = false;
+        const esc = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        dock.innerHTML = `
+            <div class="myrp-mj-dock-head">
+                <strong>🎨 会话生图记录${items.length ? ` (${items.length})` : ''}</strong>
+                <div style="display:flex;gap:6px;align-items:center;">
+                    <button type="button" class="secondary" data-mj-dock="open-studio" style="min-height:24px;padding:2px 8px;font-size:11px;">打开生图工作区</button>
+                    <button type="button" class="secondary" data-mj-dock="toggle" style="min-height:24px;padding:2px 8px;font-size:11px;">${mjImgDockCollapsed ? '展开 ▾' : '收起 ▴'}</button>
+                </div>
+            </div>
+            ${mjImgDockCollapsed ? '' : `
+                ${liveStatusText ? `<div style="font-size:12px;padding:6px 10px;border-radius:8px;background:rgba(92,87,184,0.12);font-weight:600;">⏳ ${esc(liveStatusText)}</div>` : ''}
+                ${items.length ? `<div class="myrp-mj-dock-strip">
+                    ${items.map(it => `
+                        <article class="myrp-mj-dock-card" data-mj-card-id="${esc(it.id)}">
+                            <img class="myrp-mj-dock-thumb" src="${esc(it.dataUrl)}" alt="生图结果" data-mj-act="inspect" />
+                            <div class="myrp-mj-dock-prompt" title="${esc(it.prompt)}">${esc(it.prompt)}</div>
+                            <div class="myrp-mj-dock-acts">
+                                <button type="button" class="is-main" data-mj-act="cover">设为封面</button>
+                                <button type="button" data-mj-act="gallery">存画廊</button>
+                                <button type="button" data-mj-act="reroll">重画</button>
+                                <button type="button" data-mj-act="del">删</button>
+                            </div>
+                        </article>`).join('')}
+                </div>` : ''}
+            `}
+        `;
+
+        dock.querySelector('[data-mj-dock="open-studio"]')?.addEventListener('click', () => openMojanImageWorkspace());
+        dock.querySelector('[data-mj-dock="toggle"]')?.addEventListener('click', () => {
+            mjImgDockCollapsed = !mjImgDockCollapsed;
+            renderChatImageDock(mjImgGenerating ? '正在绘制，请稍候…' : '');
+        });
+        dock.querySelectorAll('[data-mj-card-id]').forEach(cardEl => {
+            const item = items.find(x => x.id === cardEl.dataset.mjCardId);
+            if (!item) return;
+            cardEl.querySelector('[data-mj-act="inspect"]')?.addEventListener('click', () => {
+                mjImgActiveId = item.id;
+                mjImgDraftPrompt = item.prompt || '';
+                openMojanImageWorkspace();
+            });
+            cardEl.querySelector('[data-mj-act="cover"]')?.addEventListener('click', async () => {
+                try { await applyGeneratedImageAsCover(item.dataUrl); }
+                catch (err) { window.Zaojing?.integrationHost?.toast?.(err?.message || '设置封面失败'); }
+            });
+            cardEl.querySelector('[data-mj-act="gallery"]')?.addEventListener('click', async () => {
+                try {
+                    await requestMyrpSaveToGallery(item.dataUrl);
+                    window.Zaojing?.integrationHost?.toast?.('已存入 MyRP 角色画廊');
+                } catch (err) {
+                    window.Zaojing?.integrationHost?.toast?.(err?.message || '存画廊失败');
+                }
+            });
+            cardEl.querySelector('[data-mj-act="reroll"]')?.addEventListener('click', () => runInlineChatImageGen(item.prompt, item.size));
+            cardEl.querySelector('[data-mj-act="del"]')?.addEventListener('click', async () => {
+                await deleteProjectGeneratedImage(item.id);
+                renderChatImageDock();
+            });
+        });
+    }
+
+    async function runInlineChatImageGen(promptText, sizeOverride) {
+        const prompt = String(promptText || '').trim();
+        if (!prompt) {
+            openMojanImageWorkspace();
+            return;
+        }
+        if (mjImgGenerating) {
+            window.Zaojing?.integrationHost?.toast?.('上一张图片还在绘制中，请稍候…');
+            return;
+        }
+        const pid = window.Zaojing?.integrationHost?.projectId?.() || 'default';
+        mjImgGenerating = true;
+        mjImgDockCollapsed = false;
+        await renderChatImageDock(`正在根据「${prompt.slice(0, 26)}」绘制配图…`);
+        try {
+            const cfg = await requestMyrpImageConfig();
+            const genModel = mjImgDraftModel || cfg.model || 'nai-diffusion-4-5-full';
+            const genSize = sizeOverride || mjImgDraftSize || cfg.size || '竖图';
+            const v5Blocked = new Set(Array.isArray(cfg.v5UnsupportedStyles) ? cfg.v5UnsupportedStyles : ['r18', 'lolita25d', 'anime']);
+            const rawStyle = mjImgDraftStyle || cfg.style || 'vertical';
+            const genStyle = (genModel === 'nai-diffusion-5-full' && v5Blocked.has(rawStyle)) ? 'vertical' : rawStyle;
+            const res = await requestMyrpImageGenerate({
+                prompt,
+                negative: mjImgDraftNeg,
+                model: genModel,
+                size: genSize,
+                style: genStyle,
+                seed: Math.floor(Math.random() * 1e9) + 1
+            });
+            const rec = {
+                id: 'mjimg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                projectId: pid,
+                prompt,
+                negative: mjImgDraftNeg,
+                model: res.model || genModel,
+                size: res.size || genSize,
+                style: genStyle,
+                dataUrl: res.dataUrl || res.imageUrl,
+                createdAt: Date.now(),
+                source: 'chat'
+            };
+            mjImgActiveId = rec.id;
+            await saveProjectGeneratedImage(rec);
+            window.Zaojing?.integrationHost?.toast?.('会话生图完成！可直接设为当前卡封面或存画廊');
+        } catch (err) {
+            window.Zaojing?.integrationHost?.toast?.(err?.message || '生图失败');
+            if (err?.needSetup) {
+                window.parent?.postMessage?.({ type: 'MOJAN_OPEN_IMAGE_SETTINGS' }, '*');
+            }
+        } finally {
+            mjImgGenerating = false;
+            await renderChatImageDock();
+        }
+    }
+
+    function openMojanImageLightbox(dataUrl, caption = '') {
+        if (!dataUrl) return;
+        document.getElementById('myrp-mj-lightbox')?.remove();
+        const esc = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const lb = document.createElement('div');
+        lb.id = 'myrp-mj-lightbox';
+        lb.setAttribute('role', 'dialog');
+        lb.setAttribute('aria-modal', 'true');
+        lb.setAttribute('aria-label', '原图预览');
+        lb.innerHTML = `
+            <div class="myrp-mj-lb-bar">
+                <span style="font-size:12px;opacity:0.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(caption || '生图原图预览')}</span>
+                <div style="display:flex;gap:6px;flex:none;">
+                    <button type="button" data-lb="mode">1:1 原尺寸</button>
+                    <button type="button" data-lb="download">下载</button>
+                    <button type="button" data-lb="close">关闭</button>
+                </div>
+            </div>
+            <div class="myrp-mj-lb-stage">
+                <img src="${esc(dataUrl)}" alt="原图预览" />
+            </div>
+        `;
+        document.body.appendChild(lb);
+        const stage = lb.querySelector('.myrp-mj-lb-stage');
+        const modeBtn = lb.querySelector('[data-lb="mode"]');
+        modeBtn.onclick = () => {
+            const next = !stage.classList.contains('is-native');
+            stage.classList.toggle('is-native', next);
+            modeBtn.textContent = next ? '适应屏幕' : '1:1 原尺寸';
+        };
+        lb.querySelector('[data-lb="download"]').onclick = () => downloadGeneratedImage(dataUrl);
+        lb.querySelector('[data-lb="close"]').onclick = () => lb.remove();
+        stage.onclick = (ev) => { if (ev.target === stage) lb.remove(); };
+    }
+
+    async function openMojanImageWorkspace(prefillPrompt) {
+        const prev = document.getElementById('myrp-mojan-img-modal');
+        if (prev) prev.remove();
+
+        const modal = document.createElement('section');
+        modal.id = 'myrp-mojan-img-modal';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-label', '墨匠生图工作区');
+
+        const pid = window.Zaojing?.integrationHost?.projectId?.() || 'default';
+        const [cfg, history] = await Promise.all([
+            requestMyrpImageConfig(),
+            listProjectGeneratedImages(pid)
+        ]);
+        if (typeof prefillPrompt === 'string' && prefillPrompt.trim()) {
+            mjImgDraftPrompt = prefillPrompt.trim();
+        } else if (!mjImgDraftPrompt) {
+            mjImgDraftPrompt = buildPromptDraftFromCurrentCard();
+        }
+        const modelList = Array.isArray(cfg.models) ? cfg.models : [];
+        const canSwitchModel = cfg.canSwitchModel !== false && modelList.length > 0;
+        mjImgDraftModel = cfg.model || mjImgDraftModel || (modelList[0]?.value || 'nai-diffusion-4-5-full');
+        if (!mjImgDraftSize) mjImgDraftSize = cfg.size || '竖图';
+        if (!mjImgDraftStyle) mjImgDraftStyle = cfg.style || 'vertical';
+        const v5Blocked = new Set(Array.isArray(cfg.v5UnsupportedStyles) ? cfg.v5UnsupportedStyles : ['r18', 'lolita25d', 'anime']);
+        const stylesForModel = (modelId) => (cfg.styles || []).filter(s => !(modelId === 'nai-diffusion-5-full' && v5Blocked.has(s.value)));
+        if (mjImgDraftModel === 'nai-diffusion-5-full' && v5Blocked.has(mjImgDraftStyle)) {
+            mjImgDraftStyle = 'vertical';
+        }
+
+        let items = history;
+        let activeItem = items.find(x => x.id === mjImgActiveId) || items[0] || null;
+        if (activeItem) mjImgActiveId = activeItem.id;
+
+        const esc = (s) => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const formatQuotaText = (q) => {
+            if (!q || typeof q !== 'object') return '';
+            if (q.loading && !q.value) return '点数读取中…';
+            if (q.error && !q.value) return '';
+            if (typeof q.value === 'number' && Number.isFinite(q.value)) return `剩余 ${q.value} 点`;
+            return '';
+        };
+        const initialQuotaText = formatQuotaText(cfg.quota);
+
+        const cardEl = document.createElement('div');
+        cardEl.className = 'myrp-mj-img-card';
+        cardEl.innerHTML = `
+            <div class="myrp-mj-img-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+                    <h3 style="margin:0;font-size:16px;">🎨 墨匠生图工作区</h3>
+                    <span class="myrp-ui-lib-badge" style="padding:2px 8px;border-radius:999px;font-size:11px;background:${cfg.configured ? 'rgba(16,185,129,0.16);color:#047857;' : 'rgba(245,158,11,0.18);color:#b45309;'}">${esc(cfg.providerLabel || (cfg.configured ? '已连通 MyRP 生图' : '待配置生图密钥'))}</span>
+                    <span id="mj-img-quota" class="myrp-ui-lib-badge" style="padding:2px 8px;border-radius:999px;font-size:11px;background:rgba(92,87,184,0.14);color:#4f46e5;${initialQuotaText ? '' : 'display:none;'}">${esc(initialQuotaText)}</span>
+                    ${!cfg.configured ? '<button type="button" class="secondary" id="mj-img-setup" style="min-height:28px;padding:2px 9px;font-size:11.5px;">去配置密钥</button>' : ''}
+                </div>
+                <button type="button" class="secondary" id="mj-img-close" style="min-height:32px;padding:4px 10px;">关闭</button>
+            </div>
+            <div class="myrp-mj-img-body">
+                <div style="display:grid;gap:6px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                        <label for="mj-img-prompt" style="font-weight:700;font-size:13px;margin:0;">画面描述词（复用 MyRP 画师风格与生图渠道）</label>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                            <button type="button" class="secondary" id="mj-img-extract" style="min-height:28px;padding:3px 9px;font-size:11.5px;">✨ 从当前卡提取画面词</button>
+                            <button type="button" class="secondary" id="mj-img-polish" style="min-height:28px;padding:3px 9px;font-size:11.5px;">🤖 AI 润色英文词</button>
+                        </div>
+                    </div>
+                    <textarea id="mj-img-prompt" rows="3" placeholder="输入人物外貌、穿搭、动作、光影与场景（支持中英文，用 AI 润色可转为精准画师词）…">${esc(mjImgDraftPrompt)}</textarea>
+                </div>
+                <div class="myrp-mj-img-grid">
+                    ${canSwitchModel ? `<label style="display:grid;gap:4px;font-size:12px;font-weight:600;margin:0;">生图版本（与 MyRP 同步）
+                        <select id="mj-img-model">
+                            ${modelList.map(m => `<option value="${esc(m.value)}" ${m.value === mjImgDraftModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+                        </select>
+                    </label>` : ''}
+                    <label style="display:grid;gap:4px;font-size:12px;font-weight:600;margin:0;">画幅尺寸
+                        <select id="mj-img-size">
+                            ${(cfg.sizes || []).map(s => `<option value="${esc(s.value)}" ${s.value === mjImgDraftSize ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+                        </select>
+                    </label>
+                    <label style="display:grid;gap:4px;font-size:12px;font-weight:600;margin:0;">画风预设（与 MyRP 同步）
+                        <select id="mj-img-style">
+                            ${stylesForModel(mjImgDraftModel).map(s => `<option value="${esc(s.value)}" ${s.value === mjImgDraftStyle ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
+                        </select>
+                    </label>
+                </div>
+                <details style="font-size:12px;">
+                    <summary style="cursor:pointer;font-weight:600;opacity:0.85;">高级选项（负面排除词 / 随机种子）</summary>
+                    <div style="display:grid;gap:8px;margin-top:8px;">
+                        <input type="text" id="mj-img-neg" value="${esc(mjImgDraftNeg)}" placeholder="额外负面排除词（可选，已自动继承 MyRP 默认负面词）" />
+                        <input type="number" id="mj-img-seed" min="0" placeholder="随机种子（留空每次随机生成）" />
+                    </div>
+                </details>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <button type="button" class="primary" id="mj-img-run" style="flex:1;min-width:160px;">🎨 开始生成图片</button>
+                    <span id="mj-img-status" style="font-size:12px;opacity:0.8;"></span>
+                </div>
+                <div class="myrp-mj-preview-box" id="mj-img-preview"></div>
+                <div id="mj-img-actions" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+                <div id="mj-img-history-wrap" style="display:grid;gap:5px;"></div>
+            </div>
+        `;
+
+        modal.appendChild(cardEl);
+        modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
+        document.body.appendChild(modal);
+
+        const promptEl = cardEl.querySelector('#mj-img-prompt');
+        const modelEl = cardEl.querySelector('#mj-img-model');
+        const sizeEl = cardEl.querySelector('#mj-img-size');
+        const styleEl = cardEl.querySelector('#mj-img-style');
+        const negEl = cardEl.querySelector('#mj-img-neg');
+        const seedEl = cardEl.querySelector('#mj-img-seed');
+        const runBtn = cardEl.querySelector('#mj-img-run');
+        const statusEl = cardEl.querySelector('#mj-img-status');
+        const quotaEl = cardEl.querySelector('#mj-img-quota');
+        const previewEl = cardEl.querySelector('#mj-img-preview');
+        const actionsEl = cardEl.querySelector('#mj-img-actions');
+        const histWrap = cardEl.querySelector('#mj-img-history-wrap');
+
+        const updateQuotaBadge = (q) => {
+            if (!quotaEl) return;
+            const txt = formatQuotaText(q);
+            quotaEl.textContent = txt;
+            quotaEl.style.display = txt ? '' : 'none';
+        };
+
+        const refreshStylesByModel = (modelId) => {
+            const allowed = stylesForModel(modelId);
+            if (!allowed.some(s => s.value === mjImgDraftStyle)) {
+                mjImgDraftStyle = allowed[0]?.value || 'vertical';
+            }
+            styleEl.innerHTML = allowed.map(s => `<option value="${esc(s.value)}" ${s.value === mjImgDraftStyle ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
+            styleEl.value = mjImgDraftStyle;
+        };
+
+        const syncDraft = () => {
+            mjImgDraftPrompt = promptEl.value;
+            if (modelEl) mjImgDraftModel = modelEl.value;
+            mjImgDraftSize = sizeEl.value;
+            mjImgDraftStyle = styleEl.value;
+            mjImgDraftNeg = negEl.value;
+        };
+
+        const renderPreview = () => {
+            if (!activeItem) {
+                previewEl.innerHTML = '<div style="font-size:12.5px;opacity:0.7;text-align:center;padding:24px;">还没有生图记录。可以先点「从当前卡提取画面词」，再点「开始生成图片」。</div>';
+                actionsEl.innerHTML = '';
+            } else {
+                previewEl.innerHTML = `<img src="${esc(activeItem.dataUrl)}" alt="墨匠生图预览" title="点击全屏查看完整大图" />`;
+                previewEl.querySelector('img').onclick = () => openMojanImageLightbox(activeItem.dataUrl, activeItem.prompt);
+                actionsEl.innerHTML = `
+                    <button type="button" class="primary" id="mj-img-set-cover">🖼️ 设为当前卡封面</button>
+                    <button type="button" class="secondary" id="mj-img-zoom">🔍 全屏看原图</button>
+                    <button type="button" class="secondary" id="mj-img-to-chat">💬 放进当前会话</button>
+                    <button type="button" class="secondary" id="mj-img-save-vault">🗂️ 存入 MyRP 画廊</button>
+                    <button type="button" class="secondary" id="mj-img-download">⬇️ 下载</button>
+                    <button type="button" class="secondary" id="mj-img-del-cur">删除这张</button>
+                `;
+                actionsEl.querySelector('#mj-img-zoom').onclick = () => openMojanImageLightbox(activeItem.dataUrl, activeItem.prompt);
+                actionsEl.querySelector('#mj-img-set-cover').onclick = async () => {
+                    try { await applyGeneratedImageAsCover(activeItem.dataUrl); }
+                    catch (err) { window.Zaojing?.integrationHost?.toast?.(err?.message || '设置封面失败'); }
+                };
+                actionsEl.querySelector('#mj-img-to-chat').onclick = async () => {
+                    const updated = { ...activeItem, source: 'chat' };
+                    await saveProjectGeneratedImage(updated);
+                    activeItem = updated;
+                    await renderChatImageDock();
+                    window.Zaojing?.integrationHost?.toast?.('已放到墨匠会话区下方');
+                };
+                actionsEl.querySelector('#mj-img-save-vault').onclick = async () => {
+                    try {
+                        await requestMyrpSaveToGallery(activeItem.dataUrl);
+                        window.Zaojing?.integrationHost?.toast?.('已保存到 MyRP 角色画廊');
+                    } catch (err) {
+                        window.Zaojing?.integrationHost?.toast?.(err?.message || '保存画廊失败');
+                    }
+                };
+                actionsEl.querySelector('#mj-img-download').onclick = () => downloadGeneratedImage(activeItem.dataUrl);
+                actionsEl.querySelector('#mj-img-del-cur').onclick = async () => {
+                    const delId = activeItem.id;
+                    await deleteProjectGeneratedImage(delId);
+                    items = await listProjectGeneratedImages(pid);
+                    activeItem = items[0] || null;
+                    mjImgActiveId = activeItem?.id || '';
+                    renderPreview();
+                    await renderChatImageDock();
+                };
+            }
+
+            if (!items.length) {
+                histWrap.innerHTML = '';
+            } else {
+                histWrap.innerHTML = `
+                    <div style="font-size:12px;font-weight:700;opacity:0.8;">本工程生图历史 (${items.length})</div>
+                    <div class="myrp-mj-history-strip">
+                        ${items.map(it => `
+                            <button type="button" class="myrp-mj-history-item ${activeItem && it.id === activeItem.id ? 'is-active' : ''}" data-mj-hist="${esc(it.id)}" title="${esc(it.prompt)}">
+                                <img src="${esc(it.dataUrl)}" alt="历史图片" />
+                            </button>`).join('')}
+                    </div>
+                `;
+                histWrap.querySelectorAll('[data-mj-hist]').forEach(btn => {
+                    btn.onclick = () => {
+                        const hit = items.find(x => x.id === btn.dataset.mjHist);
+                        if (!hit) return;
+                        activeItem = hit;
+                        mjImgActiveId = hit.id;
+                        if (hit.prompt) {
+                            promptEl.value = hit.prompt;
+                            mjImgDraftPrompt = hit.prompt;
+                        }
+                        renderPreview();
+                    };
+                });
+            }
+        };
+
+        cardEl.querySelector('#mj-img-close').onclick = () => modal.remove();
+        cardEl.querySelector('#mj-img-setup')?.addEventListener('click', () => {
+            modal.remove();
+            window.parent?.postMessage?.({ type: 'MOJAN_OPEN_IMAGE_SETTINGS' }, '*');
+        });
+        cardEl.querySelector('#mj-img-extract').onclick = () => {
+            const draft = buildPromptDraftFromCurrentCard();
+            if (!draft) {
+                window.Zaojing?.integrationHost?.toast?.('当前角色卡还没有足够描述，可以直接手写画面词');
+                return;
+            }
+            promptEl.value = draft;
+            syncDraft();
+        };
+        cardEl.querySelector('#mj-img-polish').onclick = async () => {
+            const btn = cardEl.querySelector('#mj-img-polish');
+            const src = promptEl.value.trim() || buildPromptDraftFromCurrentCard();
+            if (!src) {
+                window.Zaojing?.integrationHost?.toast?.('请先写一点角色或画面想法');
+                return;
+            }
+            btn.disabled = true;
+            btn.textContent = '润色中…';
+            try {
+                const polished = await polishPromptWithMojanAI(src);
+                promptEl.value = polished;
+                syncDraft();
+                statusEl.textContent = '已转换为英文画面标签';
+            } catch (err) {
+                statusEl.textContent = err?.message || '润色失败';
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '🤖 AI 润色英文词';
+            }
+        };
+        promptEl.addEventListener('input', syncDraft);
+        if (modelEl) {
+            modelEl.addEventListener('change', async () => {
+                mjImgDraftModel = modelEl.value;
+                refreshStylesByModel(mjImgDraftModel);
+                syncDraft();
+                const synced = await requestMyrpSetImageModel(mjImgDraftModel);
+                if (synced?.quota) updateQuotaBadge(synced.quota);
+            });
+            if (cfg.quota?.loading || (cfg.configured && !cfg.useCompat && cfg.quota?.value === 0)) {
+                requestMyrpSetImageModel(mjImgDraftModel).then(synced => {
+                    if (synced?.quota) updateQuotaBadge(synced.quota);
+                }).catch(() => {});
+            }
+        }
+        sizeEl.addEventListener('change', syncDraft);
+        styleEl.addEventListener('change', syncDraft);
+        negEl.addEventListener('input', syncDraft);
+
+        runBtn.onclick = async () => {
+            if (mjImgGenerating) return;
+            syncDraft();
+            const prompt = promptEl.value.trim();
+            if (!prompt) {
+                statusEl.textContent = '请先输入画面描述词';
+                promptEl.focus();
+                return;
+            }
+            mjImgGenerating = true;
+            runBtn.disabled = true;
+            const started = Date.now();
+            statusEl.textContent = '正在调用 MyRP 生图通道绘制…';
+            const tick = setInterval(() => {
+                statusEl.textContent = `绘制中（${Math.round((Date.now() - started) / 1000)}s）…`;
+            }, 1000);
+            try {
+                const res = await requestMyrpImageGenerate({
+                    prompt,
+                    negative: negEl.value.trim(),
+                    model: modelEl ? modelEl.value : mjImgDraftModel,
+                    size: sizeEl.value,
+                    style: styleEl.value,
+                    seed: Number(seedEl.value) || (Math.floor(Math.random() * 1e9) + 1)
+                });
+                if (res.quota) updateQuotaBadge(res.quota);
+                const rec = {
+                    id: 'mjimg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                    projectId: pid,
+                    prompt,
+                    negative: negEl.value.trim(),
+                    model: res.model || (modelEl ? modelEl.value : mjImgDraftModel),
+                    size: res.size || sizeEl.value,
+                    style: styleEl.value,
+                    dataUrl: res.dataUrl || res.imageUrl,
+                    createdAt: Date.now(),
+                    source: 'workspace'
+                };
+                await saveProjectGeneratedImage(rec);
+                items = await listProjectGeneratedImages(pid);
+                activeItem = items.find(x => x.id === rec.id) || rec;
+                mjImgActiveId = rec.id;
+                statusEl.textContent = `生成完成（${Math.max(1, Math.round((Date.now() - started) / 1000))}s）`;
+                renderPreview();
+            } catch (err) {
+                statusEl.textContent = err?.message || '生图失败';
+            } finally {
+                clearInterval(tick);
+                mjImgGenerating = false;
+                runBtn.disabled = false;
+            }
+        };
+
+        renderPreview();
+    }
+
+    let chatHookBound = false;
+    function ensureMyrpImageStudioUi() {
+        if (!hostBridgeAvailable()) return;
+        const curPid = window.Zaojing?.integrationHost?.projectId?.() || 'default';
+        let needDockSync = false;
+        if (curPid !== mjImgLastProjectId) {
+            mjImgLastProjectId = curPid;
+            mjImgDraftPrompt = '';
+            mjImgActiveId = '';
+            needDockSync = true;
+            refreshBridgeCards();
+        } else if (document.querySelector('#lh-agent .ag-composer-wrap') && !document.getElementById('myrp-mojan-chat-img-dock')) {
+            needDockSync = true;
+        }
+
+        const topActions = document.querySelector('#lh-agent .ag-top-actions');
+        if (topActions && !topActions.querySelector('[data-myrp-img-studio]')) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.dataset.myrpImgStudio = '1';
+            btn.title = '打开墨匠生图工作区（自动复用 MyRP 生图设置，支持一键设为卡面封面）';
+            btn.textContent = '🎨 生图工作区';
+            btn.onclick = () => openMojanImageWorkspace();
+            const themeBtn = topActions.querySelector('[data-ag="theme"]');
+            if (themeBtn) topActions.insertBefore(btn, themeBtn);
+            else topActions.appendChild(btn);
+        }
+
+        // Bottom composer toolbar intentionally omits the image button (#150) to prevent typing misclicks;
+        // top bar "🎨 生图工作区", publish tab cover generator, and "/画图" command remain available.
+        const staleQuickBtn = document.querySelector('#lh-agent .ag-composer-toolbar [data-myrp-img-quick]');
+        if (staleQuickBtn) staleQuickBtn.remove();
+
+        if (!chatHookBound) {
+            chatHookBound = true;
+            const tryInterceptSlashDraw = (ev) => {
+                const inp = document.getElementById('ag-input');
+                const raw = String(inp?.value || '').trim();
+                const m = raw.match(/^\/(?:画图|生图|draw|img)(?:\s+([\s\S]+))?$/i);
+                if (!m) return false;
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                const prompt = String(m[1] || '').trim();
+                inp.value = '';
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                if (!prompt) openMojanImageWorkspace();
+                else runInlineChatImageGen(prompt);
+                return true;
+            };
+            document.addEventListener('click', (ev) => {
+                if (ev.target?.closest?.('[data-ag="send"]')) {
+                    tryInterceptSlashDraw(ev);
+                }
+            }, true);
+            document.addEventListener('keydown', (ev) => {
+                if (ev.target?.id === 'ag-input' && ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+                    tryInterceptSlashDraw(ev);
+                }
+            }, true);
+        }
+
+        if (needDockSync) renderChatImageDock();
+    }
+
+    let suppressParentCardNotifyUntil = 0;
+    let parentCardNotifyTimer = null;
+    function notifyParentProjectChanged(Z) {
+        if (Date.now() < suppressParentCardNotifyUntil) return;
+        clearTimeout(parentCardNotifyTimer);
+        parentCardNotifyTimer = setTimeout(() => {
+            if (Date.now() < suppressParentCardNotifyUntil) return;
+            try {
+                if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({
+                        type: 'MYRP_MOJAN_PROJECT_CHANGED_NOTIFY',
+                        mojanProjectId: Z?.integrationHost?.projectId?.() || '',
+                        updatedAt: new Date().toISOString()
+                    }, '*');
+                }
+            } catch (_) {}
+        }, 450);
+    }
+
     // --- Live Message Listener ---
     window.addEventListener('message', async (event) => {
         const d = event.data;
         if (!d || typeof d !== 'object') return;
         if (d.type === 'MYRP_THEME') {
-            applyDarkTheme(d.theme);
+            applyDarkTheme(d.theme, { explicit: Boolean(d.explicit) });
         } else if (d.type === 'MYRP_SYNC_API_SETTINGS') {
             await applySharedApiConfig(d.config);
+            try { document.dispatchEvent(new CustomEvent('zaojing-web-search-changed')); } catch (_) {}
         } else if (d.type === 'MYRP_MOJAN_IMPORT_HANDOFF') {
             checkHandoff();
-        } else if (d.type === 'MYRP_TRINITY_LINKS_CHANGED') {
+        } else if (d.type === 'MYRP_TRINITY_LINKS_CHANGED' || d.type === 'MYRP_TRINITY_UPDATED') {
             refreshBridgeCards();
         } else if (d.type === 'MYRP_LIGHTHOUSE_AUTH_UPDATED') {
             syncAuthorInputFromTrinity();
@@ -1346,6 +2642,18 @@
                 const Z = await waitForMojanReady();
                 await Z.projects.change(d.mojanProjectId);
                 Z.integrationHost.navigate('workspace');
+                refreshBridgeCards();
+            } catch (_) {}
+        } else if (d.type === 'MYRP_MOJAN_SYNC_PROJECT_FROM_CHAT' && d.mojanProjectId) {
+            try {
+                suppressParentCardNotifyUntil = Date.now() + 1500;
+                const Z = await waitForMojanReady();
+                await Z.projects.refresh?.();
+                const currentPid = Z.integrationHost?.projectId?.();
+                if (currentPid && currentPid === d.mojanProjectId) {
+                    await Z.projects.change(d.mojanProjectId);
+                    Z.integrationHost?.toast?.('已同步来自聊天的边玩边改定稿');
+                }
                 refreshBridgeCards();
             } catch (_) {}
         }
@@ -1361,6 +2669,7 @@
             }
             applyDarkTheme();
             mountModelSyncToggle();
+            document.addEventListener('zaojing-manual-api-saved', () => markMojanIndependentApi());
             document.addEventListener('change', (e) => {
                 const t = e.target;
                 if (!t || !t.matches) return;
@@ -1373,9 +2682,10 @@
             syncAuthorInputFromTrinity();
             refreshBridgeCards();
             ensureMyrpUiLibraryButtons();
-            document.addEventListener('rp-card-changed', () => { refreshBridgeCards(); ensureMyrpUiLibraryButtons(); });
+            ensureMyrpImageStudioUi();
+            document.addEventListener('rp-card-changed', () => { refreshBridgeCards(); ensureMyrpUiLibraryButtons(); ensureMyrpImageStudioUi(); notifyParentProjectChanged(Z); });
             if (typeof MutationObserver === 'function') {
-                const uiLibObs = new MutationObserver(() => ensureMyrpUiLibraryButtons());
+                const uiLibObs = new MutationObserver(() => { if (window.__myrpUiLibTimer) return; window.__myrpUiLibTimer = setTimeout(() => { window.__myrpUiLibTimer = null; ensureMyrpUiLibraryButtons(); ensureMyrpImageStudioUi(); }, 120); });
                 uiLibObs.observe(document.body, { childList: true, subtree: true });
             }
 

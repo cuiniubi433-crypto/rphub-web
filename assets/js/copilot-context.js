@@ -19,10 +19,12 @@
     function resolveModelConfig(settings, models, pref = 'auto') {
         const engine = window.MyRPMojanCopilot;
         const info = engine.resolveModelConfig(settings, models, pref);
+        if (info.isMojanCharity) return info;
         const explicitMojan = pref && !['auto', 'chat', 'mojan'].includes(pref)
             && (pref === info.mojanModel || readCache().includes(pref));
         if (!info.hasMojan || (pref !== 'auto' && !explicitMojan)) return info;
         const dedicated = engine.resolveModelConfig(settings, models, 'mojan');
+        if (dedicated.isMojanCharity) return dedicated;
         return {
             ...info,
             apiUrl: dedicated.apiUrl,
@@ -41,7 +43,7 @@
         }
         return groups;
     };
-    const READ_ACTIONS = new Set(['read_card_field', 'read_worldbook', 'read_regex', 'read_ui_template', 'read_floors', 'test_trigger', 'check_card']);
+    const READ_ACTIONS = new Set(['read_card_field', 'read_worldbook', 'read_regex', 'read_ui_template', 'read_floors', 'test_trigger', 'check_card', 'inspect_ui']);
     const removableRound = group => {
         const assistant = group[0];
         if (assistant.tool_calls?.length) return assistant.tool_calls.every(call => call.function?.name === 'read_worldbook');
@@ -122,8 +124,8 @@
     }
 
     function createToolProtocolGuard() {
-        // 对齐保留原字节的官方 1.25.43 MAX_TOOL_STEPS；只有成功返回的一次响应计一轮。
-        const maxRounds = 12;
+        // 对齐 1.26.34 官方 mojan-copilot.js 的 MAX_TOOL_STEPS (24)；只有成功返回的一次响应计一轮。
+        const maxRounds = 24;
         let returnedRounds = 0;
         let lastNeedsContinuation = false;
         const inspect = reply => {

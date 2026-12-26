@@ -4,7 +4,14 @@
 if(window.MyRPTrinity)return;
 const LINKS_KEY='myrp_trinity_links_v1';
 function safeJsonParse(raw,fallback){try{return JSON.parse(raw)??fallback;}catch{return fallback;}}
-function notifyIframes(){}
+function notifyIframes(message){
+    try {
+        const origin = location.origin === 'null' ? '*' : location.origin;
+        document.querySelectorAll('iframe[src*="mojan/studio/index.html"],iframe[src*="novel/index.html"]').forEach(frame => {
+            try { frame.contentWindow?.postMessage(message, origin); } catch (_) {}
+        });
+    } catch (_) {}
+}
     // --- 1. Cross-Module Link Registry ---
     function readLinks() {
         const list = safeJsonParse(localStorage.getItem(LINKS_KEY) || '[]', []);
@@ -74,5 +81,15 @@ function notifyIframes(){}
     }
 
 
-window.MyRPTrinity={find:findLink,link:linkAssets,readLinks};
+    function unlinkByChatUuid(chatUuid) {
+        const target = String(chatUuid || '').trim();
+        if (!target) return false;
+        const list = readLinks();
+        const next = list.filter(item => item.chatUuid !== target);
+        if (next.length === list.length) return false;
+        writeLinks(next);
+        return true;
+    }
+
+window.MyRPTrinity={find:findLink,link:linkAssets,unlinkByChatUuid,readLinks};
 })();

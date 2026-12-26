@@ -35,10 +35,10 @@ main:focus{outline:none}.hero>div:not(.lh-eyebrow){display:block!important}.hero
 #app [data-role-models] button,#app [data-pro-models] button{border:1px solid var(--line);border-radius:6px;background:#f1eefe;color:#5c4fc6;font-size:11px;padding:2px 6px}
 #app .settings-card{padding:22px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 @media(max-width:820px){
- #app .topbar{grid-template-rows:36px 74px!important;min-height:138px!important;height:138px!important}
- #app #rp-project-switcher{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;grid-template-rows:36px 32px!important;gap:6px!important}
- #app #rp-project-switcher #rp-project-select{grid-row:1;grid-column:1/-1;width:100%!important}
- #app #rp-project-switcher button{grid-row:2;min-width:0!important;width:100%!important;padding:4px!important;font-size:10px!important;height:32px!important;min-height:32px!important}
+ #app .topbar{grid-template-rows:34px 66px!important;min-height:112px!important;height:112px!important;padding:8px 12px!important;gap:6px 8px!important}
+ #app #rp-project-switcher{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;grid-template-rows:32px 28px!important;gap:5px!important}
+ #app #rp-project-switcher #rp-project-select{grid-row:1;grid-column:1/-1;width:100%!important;height:32px!important}
+ #app #rp-project-switcher button{grid-row:2;min-width:0!important;width:100%!important;padding:3px!important;font-size:10px!important;height:28px!important;min-height:28px!important}
  #app .prompt-panel .prompt-foot{grid-template-columns:1fr;gap:14px!important}
  #app .prompt-panel .prompt-foot>fieldset,#app .prompt-panel .prompt-foot>.ai-runtime-controls{width:100%!important}
  #app .prompt-panel .prompt-foot>.primary{width:100%!important}
@@ -187,3 +187,47 @@ dialog#rp-preview-dialog>details{margin-top:12px}dialog#rp-preview-dialog>detail
 /* A persistent local save panel for browsers that do not complete Blob downloads. */
 .studio-file-save{box-sizing:border-box;width:min(620px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:85dvh;overflow:auto;padding:20px;border:1px solid var(--line,#dedbe9);border-radius:14px;background:var(--surface,#fff);color:var(--ink,#292438)}
 .studio-file-save::backdrop{background:#24203866}.studio-file-save header{display:flex;align-items:center;justify-content:space-between;gap:12px}.studio-file-save h2{margin:0;font-size:19px}.studio-file-save p{font-size:13px;line-height:1.8;overflow-wrap:anywhere}.studio-file-save .rp-control-row{display:flex;flex-wrap:wrap;gap:10px}.studio-file-save a,.studio-file-save button{display:inline-block;padding:10px 12px;border:1px solid var(--line,#dedbe9);border-radius:8px;background:var(--surface,#fff);color:inherit;font:inherit;font-size:13px;text-decoration:none;cursor:pointer}.studio-file-save [hidden]{display:none!important}.studio-file-save textarea{box-sizing:border-box;width:100%;height:160px;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 monospace}.studio-file-save summary{cursor:pointer;font-weight:600}
+
+/* ==================== 墨匠全画布深色模式（与灯塔日夜主题联动） ==================== */
+html.mj-dark{
+  --canvas:#131620;--surface:#1c202e;--panel:#1c202e;--ink:#edf0f7;--muted:#9ca4b8;--line:#2e3548;--indigo:#9fa2ff;--verified:#4cc9a0;--warning:#f0b25d;--danger:#ff6b6b;
+  color-scheme:dark;background:var(--canvas);color:var(--ink);
+}
+html.mj-dark body{background:var(--canvas)!important;color:var(--ink)!important}
+html.mj-dark #studio-load-status{background:var(--canvas);color:var(--ink)}
+html.mj-dark :is(.sidebar,.topbar,.prompt-panel,.lh-context-card,.creator-panel,.creator-steps,.module-item,.skill-card,.publish-grid>section,.settings-grid>section,.rp-full-controls,#rp-source-engine,#rp-project-summary,.workspace-library,.workspace-resource,.snapshot-item,.import-conflict-row,.studio-cover-advanced,.studio-cover-settings,.settings-card,.audit-summary-main,.audit-summary-stat){
+  background:var(--surface)!important;color:var(--ink)!important;border-color:var(--line)!important;
+}
+html.mj-dark :is(.studio-live-preview,.sidebar-note,#app .prompt-panel .prompt-foot>.ai-runtime-controls>*,#rp-source-engine #source-index-stats,.lore-filter-bar,.regex-preview-panel,.home-workspace-prep){
+  background:#171b27!important;color:var(--ink)!important;border-color:var(--line)!important;
+}
+html.mj-dark :is(input,textarea,select,.prompt-panel #goal-input){
+  background:#151925!important;color:var(--ink)!important;border-color:var(--line)!important;
+}
+html.mj-dark :is(.secondary,button.secondary){background:#222738!important;color:var(--ink)!important;border-color:var(--line)!important}
+html.mj-dark :is(.nav-item.is-active,.creator-steps .is-active,.creator-steps button.is-active,#app #rp-build-modes label:has(input:checked)){
+  background:#282d4d!important;color:#c5c7ff!important;border-color:#494f82!important;
+}
+html.mj-dark :is(.drawer-panel,.drawer-head,.diff-dock,.diff-dock>.diff-dock-head,.diff-apply-bar,.module-import-card,.module-import-actions,dialog#rp-preview-dialog,dialog#rp-preview-dialog>header,.worldbook-expansion-dialog,.expansion-dashboard,.studio-file-save,#card-tools-dialog,#card-tools-dialog>.dialog-top){
+  background:var(--surface)!important;color:var(--ink)!important;border-color:var(--line)!important;
+}
+html.mj-dark :is(.diff-card,.diff-raw,.drawer-close,dialog#rp-preview-dialog button){
+  background:#222738!important;color:var(--ink)!important;border-color:var(--line)!important;
+}
+html.mj-dark .diff-columns pre{background:#151925!important;color:var(--ink)!important;border-color:var(--line)!important}
+html.mj-dark .diff-before pre{background:#291d22!important;color:#e8b4b8!important}
+html.mj-dark .diff-after pre{background:#1b2b26!important;color:#b8eed5!important;border-color:#356956!important}
+html.mj-dark #app #main-content .hero h1{color:var(--ink)!important}
+html.mj-dark #app #main-content .hero p{color:var(--muted)!important}
+#app .lore-pager,#app .audit-pager{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;padding:8px 12px;border:1px solid var(--line,#dedbe9);border-radius:10px;background:var(--panel,#faf9fc);font-size:13px}
+#app .lore-pager .lore-page-info,#app .audit-pager .lore-page-info{font-weight:600;color:var(--ink,#292438)}
+#app .lore-pager label{display:inline-flex;align-items:center;gap:4px;margin:0;font-size:12px}
+#app #rp-lore-page-size,#app #rp-lore-page-jump{width:auto;min-width:64px;padding:4px 8px;border:1px solid var(--line,#dedbe9);border-radius:7px;font-size:12px}
+#app .lore-pager-spacer{flex:1 1 auto}
+#app .audit-progress-box{margin:10px 0;padding:10px 12px;border:1px solid var(--line,#dedbe9);border-radius:10px;background:var(--panel,#faf9fc)}
+#app .audit-progress-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;font-size:13px}
+#app .audit-progress-track{height:8px;border-radius:999px;background:rgba(120,120,160,.16);overflow:hidden}
+#app .audit-progress-bar{height:100%;background:var(--indigo,#5b5fe9);transition:width .18s ease}
+html.mj-dark #app .lore-pager,html.mj-dark #app .audit-pager,html.mj-dark #app .audit-progress-box{background:#171b27!important;border-color:var(--line)!important;color:var(--ink)!important}
+
+.myrp-secret-masked { -webkit-text-security: disc; text-security: disc; }

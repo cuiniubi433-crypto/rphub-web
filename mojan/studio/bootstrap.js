@@ -91,10 +91,10 @@
     if(!verifyPromise)verifyPromise=request(base+'/api/forum/profile').then(now=>{if(identity(now)!==scope){lockIdentity();throw Error('账号已切换，请刷新工作台');}return true;}).finally(()=>{verifyPromise=null;});
     return verifyPromise;
    }};
-  const scoped=k=>String(k).startsWith('zaojingtai.'),credential=k=>['zaojingtai.settings','zaojingtai.image-settings'].includes(String(k));
-  Storage.prototype.getItem=function(k){if(credentialsLocked&&credential(k))return null;return get.call(this,scoped(k)?prefix+k:k);};
-  Storage.prototype.setItem=function(k,v){if(credentialsLocked&&credential(k))throw Error('账号已切换，请刷新后保存设置');return set.call(this,scoped(k)?prefix+k:k,v);};
-  Storage.prototype.removeItem=function(k){return remove.call(this,scoped(k)?prefix+k:k);};
+  const scoped=k=>String(k).startsWith('zaojingtai.'),credential=k=>['zaojingtai.settings','zaojingtai.image-settings','mojan.fullAccess'].includes(String(k));
+  Storage.prototype.getItem=function(k){if(credentialsLocked&&credential(k))return null;const v=get.call(this,scoped(k)?prefix+k:k);if(v===null&&k==='zaojingtai.agent-theme')return get.call(this,'lighthouse:theme');return v;};
+  Storage.prototype.setItem=function(k,v){if(credentialsLocked&&credential(k))throw Error('账号已切换，请刷新后保存设置');if(k==='zaojingtai.agent-theme'&&(v==='dark'||v==='light'))try{set.call(this,'lighthouse:theme',v);}catch{}return set.call(this,scoped(k)?prefix+k:k,v);};
+  Storage.prototype.removeItem=function(k){if(credentialsLocked&&credential(k))return;return remove.call(this,scoped(k)?prefix+k:k);};
   const open=indexedDB.open.bind(indexedDB),del=indexedDB.deleteDatabase.bind(indexedDB),dbName=name=>String(name).startsWith('zaojingtai-')?'lh-studio-'+scope+'-'+name:name;
   indexedDB.open=(name,...args)=>open(dbName(name),...args);indexedDB.deleteDatabase=name=>del(dbName(name));
   const revision=status.selected?.id;
